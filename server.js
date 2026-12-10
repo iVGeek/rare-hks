@@ -26,6 +26,8 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',').map((origin) => origin.trim()).filter(Boolean);
 
 const contactLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 5 });
+const orderLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
+const confirmingReferences = new Set();
 
 app.use(cors(allowedOrigins.length
   ? {
@@ -144,6 +146,11 @@ app.get('/api/products', async (_req, res) => {
    and stock is reserved immediately so two checkouts cannot oversell. */
 app.post('/api/create-order', async (req, res) => {
   try {
+    const limit = orderLimiter(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many order requests — try again later' });
+    }
     const body = req.body || {};
     const { valid, errors, value: shipping } = validateShipping(body.shipping);
     if (!valid) return res.status(400).json({ error: errors[0] });
@@ -151,6 +158,11 @@ app.post('/api/create-order', async (req, res) => {
     const reference = cleanString(body.paymentReference, 100);
     if (!REFERENCE_RE.test(reference)) {
       return res.status(400).json({ error: 'Valid payment reference required' });
+    }
+
+    const existing = (await getOrders()).find((o) => o.payment_reference === reference);
+    if (existing) {
+      return res.json({ status: true, orderId: existing.id, order: existing, trackingToken: makeTrackingToken(existing.id), existing: true });
     }
 
     const productId = cleanString(body.productId, 120);
@@ -204,32 +216,26 @@ app.post('/api/create-order', async (req, res) => {
 
 /* Shared by the callback page and the signed webhook. Idempotent once paid. */
 async function confirmPaidOrder(reference) {
+  if (confirmingReferences.has(reference)) {
+    return { status: false, error: 'Payment confirmation already in progress' };
+  }
+  confirmingReferences.add(reference);
+  try {
   const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY;
   if (!PAYSTACK_SECRET) return { status: false, error: 'Payments are not configured' };
 
   const paystackRes = await fetch(`https://api.paystack.co/transaction/verify/${reference}`, {
     headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` },
   });
-  const paystackData = await paystackRes.json();
+  const paystackData = await paystackRes.json().catch(() => null);
 
-  if (!paystackData.status || paystackData.data.status !== 'success') {
+  if (!paystackData || !paystackData.status || !paystackData.data || paystackData.data.status !== 'success') {
     return { status: false, error: 'Payment not confirmed' };
   }
 
   const order = (await getOrders()).find((o) => o.payment_reference === reference);
   if (!order) return { status: false, error: 'Order not found' };
   if (order.status === 'paid') return { status: true, order, alreadyConfirmed: true, trackingToken: makeTrackingToken(order.id) };
-
-  /* A customer can still pay after the reservation window: re-reserve if stock
-     remains, otherwise tell them to contact support for a refund. */
-  if (order.status === 'expired') {
-    const retry = await reserveStock(order.items || []);
-    if (!retry.ok) {
-      return { status: false, error: 'Reservation expired and stock is no longer available — contact support for a refund' };
-    }
-    await updateOrder(order.id, { stock_reserved: true });
-    order.stock_reserved = true;
-  }
 
   const paidAmount = Number(paystackData.data.amount) / 100;
   if (Math.round(paidAmount) !== Math.round(Number(order.amount))
@@ -238,11 +244,24 @@ async function confirmPaidOrder(reference) {
     return { status: false, error: 'Payment amount does not match the order' };
   }
 
+  /* A customer can still pay after the reservation window: re-reserve if stock
+     remains, otherwise tell them to contact support for a refund. */
+  if (order.status === 'expired') {
+    const retry = await reserveStock(order.items || []);
+    if (!retry.ok) {
+      return { status: false, error: 'Reservation expired and stock is no longer available — contact support for a refund' };
+    }
+    await updateOrder(order.id, { status: 'pending', stock_reserved: true, updated_at: new Date().toISOString() });
+    order.status = 'pending';
+    order.stock_reserved = true;
+  }
+
   /* Legacy orders (created before reservations) reserve stock here instead. */
   if (!order.stock_reserved) {
     const reservation = await reserveStock(order.items || []);
     if (!reservation.ok) return { status: false, error: reservation.error };
     await updateOrder(order.id, { stock_reserved: true });
+    order.stock_reserved = true;
   }
 
   await updateOrder(order.id, { status: 'paid', updated_at: new Date().toISOString() });
@@ -256,10 +275,18 @@ async function confirmPaidOrder(reference) {
   });
 
   return { status: true, order, trackingToken: makeTrackingToken(order.id) };
+  } finally {
+    confirmingReferences.delete(reference);
+  }
 }
 
 app.post('/api/confirm-payment', async (req, res) => {
   try {
+    const limit = orderLimiter(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many requests — try again later' });
+    }
     const reference = cleanString(req.body?.reference, 100);
     if (!REFERENCE_RE.test(reference)) {
       return res.status(400).json({ error: 'Valid payment reference required' });

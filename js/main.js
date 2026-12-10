@@ -516,6 +516,15 @@
       return d.innerHTML;
     }
 
+    function getCartItemCount(nameOrId) {
+      var items = cart.getItems();
+      var total = 0;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].name === nameOrId || items[i].id === nameOrId) total += (items[i].quantity || 0);
+      }
+      return total;
+    }
+
     function renderProductCard(p) {
       var cartQty = getCartItemCount(p.name);
       var cartBadgeHtml = cartQty > 0
@@ -1004,7 +1013,12 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       })
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) {
+            if (!r.ok) throw new Error((body && body.error) || 'Request failed');
+            return body;
+          });
+        })
         .then(function () {
           btn.innerHTML = 'Message Sent!';
           btn.style.background = '#FFD700';
@@ -1015,8 +1029,8 @@
             form.reset();
           }, 3000);
         })
-        .catch(function () {
-          btn.innerHTML = 'Error! Try Again';
+        .catch(function (err) {
+          btn.innerHTML = (err && err.message) ? err.message : 'Error! Try Again';
           setTimeout(function () {
             btn.innerHTML = 'Send It <span class="btn-arrow">→</span>';
             btn.disabled = false;

@@ -306,7 +306,8 @@ router.post('/accounts/:id/reset-password', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Password must be between 6 and 200 characters' });
   }
 
-  await updateAdmin(req.params.id, { password_hash: await hashPassword(newPassword) });
+  const updated = await updateAdmin(req.params.id, { password_hash: await hashPassword(newPassword) });
+  if (!updated) return res.status(404).json({ error: 'Account not found' });
   res.json({ status: true, message: 'Password reset successful' });
 });
 
@@ -344,7 +345,7 @@ router.post('/products', requireAuth, async (req, res) => {
     currency: cleanString(body.currency, 10) || 'KES',
     tag: cleanString(body.tag, 40) || 'New',
     stock: Number.isFinite(Number(body.stock)) ? Math.max(0, Math.trunc(Number(body.stock))) : 0,
-    image: body.image || '',
+    image: safeUrl(body.image) || '',
     description: cleanString(body.description, 2000),
     created_at: new Date().toISOString(),
   };
@@ -357,7 +358,9 @@ router.patch('/products/:id', requireAuth, async (req, res) => {
   const updates = {};
   for (const key of ['name', 'price', 'currency', 'tag', 'stock', 'image', 'description']) {
     if (req.body[key] !== undefined) {
-      updates[key] = (key === 'price' || key === 'stock') ? Number(req.body[key]) : req.body[key];
+      if (key === 'price' || key === 'stock') updates[key] = Number(req.body[key]);
+      else if (key === 'image') updates[key] = safeUrl(req.body[key]) || '';
+      else updates[key] = cleanString(req.body[key], key === 'description' ? 2000 : 200);
     }
   }
   if (updates.price !== undefined && (!Number.isFinite(updates.price) || updates.price < 0)) {
@@ -404,12 +407,13 @@ router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
   if (order.status === 'paid') return res.status(400).json({ error: 'Paid orders cannot be cancelled' });
 
   if (order.status !== 'cancelled') {
-    if (order.stock_reserved) await releaseStock(order.items || []);
-    await updateOrder(order.id, {
-      status: 'cancelled',
-      stock_reserved: false,
-      updated_at: new Date().toISOString(),
-    });
+    if (order.stock_reserved) {
+      await updateOrder(order.id, { status: 'cancelled', stock_reserved: true, updated_at: new Date().toISOString() });
+      await releaseStock(order.items || []);
+      await updateOrder(order.id, { stock_reserved: false, updated_at: new Date().toISOString() });
+    } else {
+      await updateOrder(order.id, { status: 'cancelled', updated_at: new Date().toISOString() });
+    }
   }
   res.json({ status: true });
 });

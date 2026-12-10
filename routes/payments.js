@@ -3,14 +3,22 @@ import axios from 'axios';
 import { getProducts } from '../db/store.js';
 import { resolveItems } from '../utils/pricing.js';
 import { cleanString, isValidEmail } from '../utils/validate.js';
+import { createLimiter } from '../utils/rateLimit.js';
 
 const router = Router();
 const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY;
 const BASE = 'https://api.paystack.co';
 const REFERENCE_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const paymentLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 30 });
 
 router.post('/initialize-payment', async (req, res) => {
   try {
+    const limit = paymentLimiter(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many payment requests — try again later' });
+    }
+    if (!PAYSTACK_SECRET) return res.status(500).json({ error: 'Payments are not configured' });
     const body = req.body || {};
     const email = cleanString(body.email, 180);
     if (!isValidEmail(email)) {
@@ -65,6 +73,12 @@ router.post('/initialize-payment', async (req, res) => {
 
 router.get('/verify-payment/:reference', async (req, res) => {
   try {
+    const limit = paymentLimiter(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many requests — try again later' });
+    }
+    if (!PAYSTACK_SECRET) return res.status(500).json({ error: 'Payments are not configured' });
     const reference = req.params.reference;
     if (!REFERENCE_RE.test(reference)) {
       return res.status(400).json({ error: 'Invalid payment reference' });

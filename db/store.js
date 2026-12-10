@@ -163,18 +163,23 @@ export async function updateProduct(id, updates) {
 export async function reserveStock(items) {
   if (!Array.isArray(items) || items.length === 0) return { ok: true };
 
-  for (const item of items) {
-    const product = store.products.find((p) => p.id === (item.id || item.productId));
+  const normalized = items.map((item) => ({
+    id: item && (item.id || item.productId),
+    quantity: Math.max(1, Math.min(10, Math.trunc(Number(item && item.quantity)) || 1)),
+  }));
+
+  for (const item of normalized) {
+    const product = store.products.find((p) => p.id === item.id);
     if (!product) return { ok: false, error: 'Unknown product in cart' };
-    if ((Number(product.stock) || 0) < (Number(item.quantity) || 1)) {
+    if ((Number(product.stock) || 0) < item.quantity) {
       return { ok: false, error: `${product.name} is out of stock` };
     }
   }
 
   const syncs = [];
-  for (const item of items) {
-    const product = store.products.find((p) => p.id === (item.id || item.productId));
-    product.stock = Math.max(0, (Number(product.stock) || 0) - (Number(item.quantity) || 1));
+  for (const item of normalized) {
+    const product = store.products.find((p) => p.id === item.id);
+    product.stock = Math.max(0, (Number(product.stock) || 0) - item.quantity);
     syncs.push(syncUpdate('products', { key: 'id', value: product.id }, { stock: product.stock }));
   }
   await Promise.all(syncs);
@@ -186,9 +191,10 @@ export async function releaseStock(items) {
   if (!Array.isArray(items)) return;
   const syncs = [];
   for (const item of items) {
-    const product = store.products.find((p) => p.id === (item.id || item.productId));
+    const product = store.products.find((p) => p.id === (item && (item.id || item.productId)));
     if (!product) continue;
-    product.stock = (Number(product.stock) || 0) + (Number(item.quantity) || 1);
+    const quantity = Math.max(1, Math.min(10, Math.trunc(Number(item && item.quantity)) || 1));
+    product.stock = (Number(product.stock) || 0) + quantity;
     syncs.push(syncUpdate('products', { key: 'id', value: product.id }, { stock: product.stock }));
   }
   await Promise.all(syncs);
@@ -198,16 +204,27 @@ export async function releaseStock(items) {
 export async function expireReservations(now = Date.now()) {
   const expired = store.orders.filter((order) => isReservationExpired(order, now));
   for (const order of expired) {
-    await releaseStock(order.items || []);
+    // Mark first so a crash cannot double-restock on restart.
     await syncUpdate('orders', { key: 'id', value: order.id }, {
       status: 'expired',
-      stock_reserved: false,
+      stock_reserved: true,
       updated_at: new Date().toISOString(),
     });
     order.status = 'expired';
+    await releaseStock(order.items || []);
+    await syncUpdate('orders', { key: 'id', value: order.id }, { stock_reserved: false, updated_at: new Date().toISOString() });
     order.stock_reserved = false;
   }
-  return expired.length;
+
+  // Recovery: release stock for orders already marked expired but not released.
+  const stranded = store.orders.filter((order) => order.status === 'expired' && order.stock_reserved);
+  for (const order of stranded) {
+    await releaseStock(order.items || []);
+    await syncUpdate('orders', { key: 'id', value: order.id }, { stock_reserved: false, updated_at: new Date().toISOString() });
+    order.stock_reserved = false;
+  }
+
+  return expired.length + stranded.length;
 }
 
 export async function deleteProduct(id) {
@@ -223,10 +240,10 @@ export async function addOrder(order) {
 }
 
 export async function updateOrder(id, updates) {
-  const idx = store.orders.findIndex(o => o.id === id);
+  const idx = store.orders.findIndex(o => o.id === id || o.payment_reference === id);
   if (idx === -1) return null;
   Object.assign(store.orders[idx], updates);
-  await syncUpdate('orders', { key: 'id', value: id }, updates);
+  await syncUpdate('orders', { key: 'id', value: store.orders[idx].id }, updates);
   return store.orders[idx];
 }
 
@@ -261,9 +278,11 @@ export async function getMessages() {
 }
 
 export async function markMessageRead(id) {
-  const idx = store.messages.findIndex(m => m.id === id);
-  if (idx !== -1) store.messages[idx].read = true;
-  await syncUpdate('contact_messages', { key: 'id', value: id }, { read: true });
+  const idx = store.messages.findIndex(m => String(m.id) === String(id));
+  if (idx === -1) return null;
+  store.messages[idx].read = true;
+  await syncUpdate('contact_messages', { key: 'id', value: store.messages[idx].id }, { read: true });
+  return store.messages[idx];
 }
 
 /* ───── Boot ───── */
