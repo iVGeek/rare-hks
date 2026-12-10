@@ -1,4 +1,5 @@
-import crypto from 'crypto';
+import { hashPassword } from '../utils/security.js';
+import { isReservationExpired } from '../utils/reservation.js';
 import supabase from './supabase.js';
 
 /* ───── In-memory store (source of truth) ───── */
@@ -43,6 +44,15 @@ async function loadFromSupabase() {
       supabase.from('orders').select('*'),
       supabase.from('contact_messages').select('*'),
     ]);
+    const failed = results
+      .map((result) => result.error)
+      .filter(Boolean)
+      .map((error) => error.message);
+    if (failed.length) {
+      console.warn('Store: Supabase query failed:', failed.join('; '));
+      return false;
+    }
+
     let anyLoaded = false;
     const sets = [
       { data: results[0].data, arr: store.admins },
@@ -65,20 +75,35 @@ async function loadFromSupabase() {
 
 async function initStore() {
   const loaded = await loadFromSupabase();
-  if (!loaded) {
-    if (store.admins.length === 0) {
-      const masterHash = process.env.ADMIN_PASSWORD_HASH || (process.env.ADMIN_PASSWORD ? crypto.createHash('sha256').update(process.env.ADMIN_PASSWORD).digest('hex') : null);
-      if (masterHash) {
-        store.admins.push({ id: 'master', username: 'master', password_hash: masterHash, role: 'superadmin', created_at: new Date().toISOString() });
-      } else {
-        console.warn('Store: No admin credentials configured. Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in .env / Render env vars.');
+
+  /* The master account and default catalog are required even when Supabase is
+     reachable but its tables are empty (e.g. a fresh project). */
+  if (store.admins.length === 0) {
+    const masterHash = process.env.ADMIN_PASSWORD_HASH
+      || (process.env.ADMIN_PASSWORD ? await hashPassword(process.env.ADMIN_PASSWORD) : null);
+    if (masterHash) {
+      store.admins.push({
+        id: 'master',
+        username: 'master',
+        email: (process.env.ADMIN_EMAIL || '').trim().toLowerCase() || null,
+        password_hash: masterHash,
+        role: 'superadmin',
+        created_at: new Date().toISOString(),
+      });
+      if (masterHash !== process.env.ADMIN_PASSWORD_HASH) {
+        await syncInsert('admin_accounts', store.admins[0]);
       }
+    } else {
+      console.warn('Store: No admin credentials configured. Set ADMIN_PASSWORD or ADMIN_PASSWORD_HASH in .env / Render env vars.');
     }
-    if (store.products.length === 0) {
-      store.products.push(...defaultProducts.map(p => ({ ...p, created_at: new Date().toISOString() })));
-    }
-    console.log(`Store: initialized with fallback (${store.admins.length} admins, ${store.products.length} products)`);
   }
+
+  if (store.products.length === 0 && !loaded) {
+    store.products.push(...defaultProducts.map(p => ({ ...p, created_at: new Date().toISOString() })));
+    for (const product of store.products) await syncInsert('products', product);
+  }
+
+  console.log(`Store: initialized${loaded ? ' from Supabase' : ''} (${store.admins.length} admins, ${store.products.length} products)`);
 }
 
 async function syncInsert(table, row) {
@@ -121,7 +146,7 @@ export async function getOrders() {
 
 export async function addProduct(product) {
   store.products.push(product);
-  syncInsert('products', product);
+  await syncInsert('products', product);
   return product;
 }
 
@@ -129,19 +154,71 @@ export async function updateProduct(id, updates) {
   const idx = store.products.findIndex(p => p.id === id);
   if (idx === -1) return null;
   Object.assign(store.products[idx], updates);
-  syncUpdate('products', { key: 'id', value: id }, updates);
+  await syncUpdate('products', { key: 'id', value: id }, updates);
   return store.products[idx];
+}
+
+/* Check and deduct stock in one synchronous pass, then sync to Supabase.
+   This prevents two concurrent checkouts from overselling the same product. */
+export async function reserveStock(items) {
+  if (!Array.isArray(items) || items.length === 0) return { ok: true };
+
+  for (const item of items) {
+    const product = store.products.find((p) => p.id === (item.id || item.productId));
+    if (!product) return { ok: false, error: 'Unknown product in cart' };
+    if ((Number(product.stock) || 0) < (Number(item.quantity) || 1)) {
+      return { ok: false, error: `${product.name} is out of stock` };
+    }
+  }
+
+  const syncs = [];
+  for (const item of items) {
+    const product = store.products.find((p) => p.id === (item.id || item.productId));
+    product.stock = Math.max(0, (Number(product.stock) || 0) - (Number(item.quantity) || 1));
+    syncs.push(syncUpdate('products', { key: 'id', value: product.id }, { stock: product.stock }));
+  }
+  await Promise.all(syncs);
+  return { ok: true };
+}
+
+/* Used when a pending order is cancelled — puts reserved units back. */
+export async function releaseStock(items) {
+  if (!Array.isArray(items)) return;
+  const syncs = [];
+  for (const item of items) {
+    const product = store.products.find((p) => p.id === (item.id || item.productId));
+    if (!product) continue;
+    product.stock = (Number(product.stock) || 0) + (Number(item.quantity) || 1);
+    syncs.push(syncUpdate('products', { key: 'id', value: product.id }, { stock: product.stock }));
+  }
+  await Promise.all(syncs);
+}
+
+/* Pending orders release their stock after a configurable grace period. */
+export async function expireReservations(now = Date.now()) {
+  const expired = store.orders.filter((order) => isReservationExpired(order, now));
+  for (const order of expired) {
+    await releaseStock(order.items || []);
+    await syncUpdate('orders', { key: 'id', value: order.id }, {
+      status: 'expired',
+      stock_reserved: false,
+      updated_at: new Date().toISOString(),
+    });
+    order.status = 'expired';
+    order.stock_reserved = false;
+  }
+  return expired.length;
 }
 
 export async function deleteProduct(id) {
   const idx = store.products.findIndex(p => p.id === id);
   if (idx !== -1) store.products.splice(idx, 1);
-  syncDelete('products', { key: 'id', value: id });
+  await syncDelete('products', { key: 'id', value: id });
 }
 
 export async function addOrder(order) {
   store.orders.push(order);
-  syncInsert('orders', order);
+  await syncInsert('orders', order);
   return order;
 }
 
@@ -149,13 +226,13 @@ export async function updateOrder(id, updates) {
   const idx = store.orders.findIndex(o => o.id === id);
   if (idx === -1) return null;
   Object.assign(store.orders[idx], updates);
-  syncUpdate('orders', { key: 'id', value: id }, updates);
+  await syncUpdate('orders', { key: 'id', value: id }, updates);
   return store.orders[idx];
 }
 
 export async function addAdmin(admin) {
   store.admins.push(admin);
-  syncInsert('admin_accounts', admin);
+  await syncInsert('admin_accounts', admin);
   return admin;
 }
 
@@ -163,19 +240,19 @@ export async function updateAdmin(id, updates) {
   const idx = store.admins.findIndex(a => a.id === id);
   if (idx === -1) return null;
   Object.assign(store.admins[idx], updates);
-  syncUpdate('admin_accounts', { key: 'id', value: id }, updates);
+  await syncUpdate('admin_accounts', { key: 'id', value: id }, updates);
   return store.admins[idx];
 }
 
 export async function deleteAdmin(id) {
   const idx = store.admins.findIndex(a => a.id === id);
   if (idx !== -1) store.admins.splice(idx, 1);
-  syncDelete('admin_accounts', { key: 'id', value: id });
+  await syncDelete('admin_accounts', { key: 'id', value: id });
 }
 
 export async function addMessage(msg) {
   store.messages.push(msg);
-  syncInsert('contact_messages', msg);
+  await syncInsert('contact_messages', msg);
   return msg;
 }
 
@@ -186,7 +263,7 @@ export async function getMessages() {
 export async function markMessageRead(id) {
   const idx = store.messages.findIndex(m => m.id === id);
   if (idx !== -1) store.messages[idx].read = true;
-  syncUpdate('contact_messages', { key: 'id', value: id }, { read: true });
+  await syncUpdate('contact_messages', { key: 'id', value: id }, { read: true });
 }
 
 /* ───── Boot ───── */

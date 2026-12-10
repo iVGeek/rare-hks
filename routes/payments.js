@@ -1,16 +1,35 @@
 import { Router } from 'express';
 import axios from 'axios';
+import { getProducts } from '../db/store.js';
+import { resolveItems } from '../utils/pricing.js';
+import { cleanString, isValidEmail } from '../utils/validate.js';
 
 const router = Router();
 const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY;
 const BASE = 'https://api.paystack.co';
+const REFERENCE_RE = /^[A-Za-z0-9_-]{1,100}$/;
 
 router.post('/initialize-payment', async (req, res) => {
   try {
-    const { email, amount, productId, productName, metadata } = req.body;
-    if (!email || !amount) {
-      return res.status(400).json({ error: 'Email and amount are required' });
+    const body = req.body || {};
+    const email = cleanString(body.email, 180);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'A valid email is required' });
     }
+
+    const metadata = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+    const productId = cleanString(body.productId, 120);
+    const productName = cleanString(body.productName, 200);
+    const rawItems = Array.isArray(metadata.items) && metadata.items.length
+      ? metadata.items
+      : (productId ? [{ productId, quantity: 1 }] : []);
+
+    if (rawItems.length === 0) return res.status(400).json({ error: 'Cart is empty' });
+
+    /* Resolve every price against our own catalog — the client's price is ignored. */
+    const products = await getProducts();
+    const cart = resolveItems(rawItems, products);
+    if (cart.error) return res.status(400).json({ error: cart.error });
 
     const baseUrl = req.headers['x-forwarded-proto']
       ? `${req.headers['x-forwarded-proto']}://${req.get('host')}`
@@ -20,9 +39,13 @@ router.post('/initialize-payment', async (req, res) => {
       `${BASE}/transaction/initialize`,
       {
         email,
-        amount: Math.round(amount * 100),
+        amount: Math.round(cart.total * 100),
         currency: 'KES',
-        metadata: { productId, productName, ...metadata },
+        metadata: {
+          productId: productId || cart.items[0].id,
+          productName: productName || cart.items[0].name,
+          items: cart.items,
+        },
         callback_url: `${baseUrl}/payment-success.html`,
       },
       {
@@ -42,11 +65,14 @@ router.post('/initialize-payment', async (req, res) => {
 
 router.get('/verify-payment/:reference', async (req, res) => {
   try {
+    const reference = req.params.reference;
+    if (!REFERENCE_RE.test(reference)) {
+      return res.status(400).json({ error: 'Invalid payment reference' });
+    }
+
     const response = await axios.get(
-      `${BASE}/transaction/verify/${req.params.reference}`,
-      {
-        headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` },
-      }
+      `${BASE}/transaction/verify/${reference}`,
+      { headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` } }
     );
 
     res.json(response.data);

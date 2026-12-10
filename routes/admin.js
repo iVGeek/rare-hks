@@ -1,24 +1,20 @@
 import { Router } from 'express';
-import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { getAdmins, getProducts, getOrders, getMessages, addProduct, updateProduct, deleteProduct, updateOrder, addAdmin, updateAdmin, deleteAdmin, markMessageRead } from '../db/store.js';
+import {
+  getAdmins, getProducts, getOrders, getMessages, addProduct, updateProduct,
+  deleteProduct, updateOrder, addAdmin, updateAdmin, deleteAdmin, markMessageRead,
+  releaseStock,
+} from '../db/store.js';
+import { hashPassword, verifyPassword, needsUpgrade, escapeHtml, safeUrl } from '../utils/security.js';
+import { cleanString, isValidEmail } from '../utils/validate.js';
+import { createLimiter } from '../utils/rateLimit.js';
+import { issueSession, verifySession } from '../utils/session.js';
+import { generateResetCode, isValidResetCode } from '../utils/resetCode.js';
 
 const router = Router();
 
-function hashPassword(password) {
-  return crypto.createHash('sha256').update(password).digest('hex');
-}
-
-function generateToken() {
-  return crypto.randomBytes(32).toString('hex');
-}
-
 function generateId() {
   return Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
-}
-
-function generateCode() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
 }
 
 /* ───── Email transport ───── */
@@ -48,65 +44,116 @@ async function sendEmail(to, subject, html) {
   }
 }
 
-const sessions = new Map();
-const resetCodes = new Map();
-const RESET_CODE_TTL = 15 * 60 * 1000;
+/* ───── Sessions & limiters ───── */
+
+const loginLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 10 });
+const forgotLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 3 });
+const resetAttemptLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 5 });
 
 /* ───── Auth middleware ───── */
 
-function requireAuth(req, res, next) {
-  const token = req.headers['x-admin-token'] || req.query.token;
-  if (!token || !sessions.has(token)) {
-    return res.status(401).json({ error: 'Unauthorized' });
+async function requireAuth(req, res, next) {
+  try {
+    const token = req.headers['x-admin-token'] || req.query.token;
+    const admins = await getAdmins();
+    let session = null;
+    for (const admin of admins) {
+      session = verifySession(token, admin);
+      if (session) break;
+    }
+    if (!session) return res.status(401).json({ error: 'Unauthorized or expired session' });
+
+    req.admin = session;
+    next();
+  } catch (err) {
+    console.error('Auth error:', err);
+    res.status(500).json({ error: 'Authentication error' });
   }
-  req.admin = sessions.get(token);
-  next();
 }
 
 /* ───── Login / Logout ───── */
 
 router.post('/login', async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const limit = loginLimiter(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many attempts — try again later' });
+    }
+
+    const body = req.body || {};
+    const username = cleanString(body.username, 120) || null;
+    const password = typeof body.password === 'string' ? body.password : '';
     if (!password) return res.status(400).json({ error: 'Password required' });
 
     const admins = await getAdmins();
-    let user;
+    let user = null;
+    let passwordOk = false;
 
     if (username) {
-      user = admins.find(a => a.username === username);
+      user = admins.find((a) => a.username === username);
+      if (user) passwordOk = await verifyPassword(password, user.password_hash);
     } else {
-      user = admins.find(a => a.password_hash === hashPassword(password));
+      /* Legacy "master-only" login: find the admin whose hash matches. */
+      for (const admin of admins) {
+        if (await verifyPassword(password, admin.password_hash)) {
+          user = admin;
+          passwordOk = true;
+          break;
+        }
+      }
     }
 
-    if (!user || user.password_hash !== hashPassword(password)) {
-      return res.status(401).json({ error: 'Invalid credentials' });
+    if (!user || !passwordOk) return res.status(401).json({ error: 'Invalid credentials' });
+
+    if (needsUpgrade(user.password_hash)) {
+      await updateAdmin(user.id, { password_hash: await hashPassword(password) });
     }
 
-    const token = generateToken();
-    sessions.set(token, { id: user.id, username: user.username, role: user.role });
-    res.json({ status: true, token, user: { id: user.id, username: user.username, role: user.role } });
+    const token = issueSession(user);
+    res.json({
+      status: true,
+      token,
+      user: { id: user.id, username: user.username, role: user.role },
+    });
   } catch (err) {
     console.error('Login error:', err);
     res.status(500).json({ error: 'Login failed' });
   }
 });
 
-router.post('/logout', requireAuth, (req, res) => {
-  const token = req.headers['x-admin-token'] || req.query.token;
-  sessions.delete(token);
+/* Tokens are stateless: the client simply discards its copy on logout. */
+router.post('/logout', requireAuth, (_req, res) => {
   res.json({ status: true });
+});
+
+router.get('/session', requireAuth, (req, res) => {
+  res.json({ status: true, user: req.admin });
 });
 
 /* ───── Forgot / Reset Password ───── */
 
 router.post('/forgot-password', async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email) return res.status(400).json({ error: 'Email required' });
+    const email = cleanString(req.body?.email, 180).toLowerCase();
+    if (!isValidEmail(email)) return res.status(400).json({ error: 'A valid admin email is required' });
 
-    const code = generateCode();
-    resetCodes.set(email, { code, expiresAt: Date.now() + RESET_CODE_TTL });
+    const limit = forgotLimiter(`${email}:${req.ip || 'unknown'}`);
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many requests — try again later' });
+    }
+
+    const admins = await getAdmins();
+    const admin = admins.find((a) => (a.email || '').toLowerCase() === email);
+
+    /* Always return the same message so callers cannot enumerate accounts. */
+    if (!admin) {
+      return res.json({ status: true, message: 'If the address matches an admin account, a code has been sent.' });
+    }
+
+    const code = generateResetCode(email, admin);
+    if (!code) return res.status(500).json({ error: 'Reset codes are not configured' });
 
     const html = `
       <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px;background:#0A0A0A;color:#F7F7F7;border-radius:12px;border:1px solid rgba(255,215,0,0.15);">
@@ -115,17 +162,18 @@ router.post('/forgot-password', async (req, res) => {
         <div style="background:#1A1A1A;border-radius:8px;padding:24px;text-align:center;">
           <p style="color:#888;margin:0 0 8px;">Your verification code</p>
           <div style="font-size:2.5rem;font-weight:700;letter-spacing:0.2em;color:#FFD700;font-family:monospace;">${code}</div>
-          <p style="color:#555;font-size:0.8rem;margin:16px 0 0;">Expires in 15 minutes</p>
+          <p style="color:#555;font-size:0.8rem;margin:16px 0 0;">Valid for 15–30 minutes</p>
         </div>
         <p style="color:#555;font-size:0.75rem;margin-top:24px;">If you didn't request this, ignore this email.</p>
       </div>`;
 
     const sent = await sendEmail(email, 'RAREHOOKS — Password Reset Code', html);
-
+    if (!sent) console.warn(`[RESET] Email not configured — reset code for ${email}: ${code}`);
     res.json({
       status: true,
-      message: sent ? 'Code sent to email' : 'Email not configured — code shown below',
-      ...(sent ? {} : { devCode: code }),
+      message: sent
+        ? 'Code sent to email'
+        : 'Email not configured — check the server log for the code',
     });
   } catch (err) {
     console.error('Forgot password error:', err);
@@ -135,32 +183,40 @@ router.post('/forgot-password', async (req, res) => {
 
 router.post('/reset-password', async (req, res) => {
   try {
-    const { email, code, newPassword } = req.body;
-    if (!email || !code || !newPassword) return res.status(400).json({ error: 'Email, code, and new password required' });
-    if (newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    const body = req.body || {};
+    const email = cleanString(body.email, 180).toLowerCase();
+    const code = cleanString(body.code, 10);
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
-    const stored = resetCodes.get(email);
-    if (!stored) return res.status(400).json({ error: 'No code requested for this email' });
-    if (Date.now() > stored.expiresAt) {
-      resetCodes.delete(email);
-      return res.status(400).json({ error: 'Code expired — request a new one' });
+    if (!email || !code || !newPassword) {
+      return res.status(400).json({ error: 'Email, code, and new password required' });
     }
-    if (stored.code !== code) return res.status(400).json({ error: 'Invalid code' });
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      return res.status(400).json({ error: 'Password must be between 6 and 200 characters' });
+    }
 
-    resetCodes.delete(email);
+    const attemptLimit = resetAttemptLimiter(`${email}:${req.ip || 'unknown'}`);
+    if (!attemptLimit.allowed) {
+      res.set('Retry-After', String(Math.ceil(attemptLimit.retryAfterMs / 1000)));
+      return res.status(429).json({ error: 'Too many incorrect attempts — try again later' });
+    }
 
     const admins = await getAdmins();
-    const master = admins.find(a => a.id === 'master');
-    if (!master) return res.status(500).json({ error: 'Master admin not found' });
+    const admin = admins.find((a) => (a.email || '').toLowerCase() === email);
+    if (!admin) return res.status(400).json({ error: 'Invalid or expired code' });
+    if (!isValidResetCode(email, admin, code)) {
+      return res.status(400).json({ error: 'Invalid or expired code' });
+    }
 
-    await updateAdmin('master', { password_hash: hashPassword(newPassword) });
+    await updateAdmin(admin.id, { password_hash: await hashPassword(newPassword) });
+    /* Sessions embed a password fingerprint, so this invalidates old tokens. */
 
     const confirmHtml = `
       <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px;background:#0A0A0A;color:#F7F7F7;border-radius:12px;border:1px solid rgba(0,200,83,0.15);">
         <h1 style="color:#FFD700;font-size:1.5rem;margin:0 0 8px;">RAREHOOKS</h1>
         <p style="color:#00c853;margin:0 0 24px;">Password Reset Successful</p>
         <div style="background:#1A1A1A;border-radius:8px;padding:24px;">
-          <p style="color:#ccc;margin:0;">Your admin password has been changed. If you did not make this change, please contact support immediately.</p>
+          <p style="color:#ccc;margin:0;">Your admin password has been changed for ${escapeHtml(email)}. If you did not make this change, contact support immediately.</p>
         </div>
       </div>`;
 
@@ -174,46 +230,83 @@ router.post('/reset-password', async (req, res) => {
 
 /* ───── Account Management ───── */
 
-router.get('/accounts', requireAuth, async (req, res) => {
+router.get('/accounts', requireAuth, async (_req, res) => {
   const admins = await getAdmins();
-  const safe = admins.map(a => ({ id: a.id, username: a.username, role: a.role, created_at: a.created_at || a.createdAt }));
+  const safe = admins.map((a) => ({
+    id: a.id,
+    username: a.username,
+    email: a.email || null,
+    role: a.role,
+    created_at: a.created_at || a.createdAt,
+  }));
   res.json({ status: true, accounts: safe });
 });
 
 router.post('/accounts', requireAuth, async (req, res) => {
-  const { username, password } = req.body;
+  if (req.admin.role !== 'superadmin') {
+    return res.status(403).json({ error: 'Only the master admin can create accounts' });
+  }
+
+  const username = cleanString(req.body?.username, 120);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const email = cleanString(req.body?.email, 180).toLowerCase();
+
   if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
-  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  if (password.length < 6 || password.length > 200) {
+    return res.status(400).json({ error: 'Password must be between 6 and 200 characters' });
+  }
+  if (email && !isValidEmail(email)) return res.status(400).json({ error: 'Invalid email address' });
 
   const admins = await getAdmins();
-  if (admins.find(a => a.username === username)) return res.status(400).json({ error: 'Username already exists' });
+  if (admins.find((a) => a.username === username)) return res.status(400).json({ error: 'Username already exists' });
+  if (email && admins.find((a) => (a.email || '').toLowerCase() === email)) {
+    return res.status(400).json({ error: 'Email already in use' });
+  }
 
-  const newAdmin = { id: generateId(), username, password_hash: hashPassword(password), role: 'admin', created_at: new Date().toISOString() };
+  const newAdmin = {
+    id: generateId(),
+    username,
+    email: email || null,
+    password_hash: await hashPassword(password),
+    role: 'admin',
+    created_at: new Date().toISOString(),
+  };
   await addAdmin(newAdmin);
 
-  res.json({ status: true, account: { id: newAdmin.id, username: newAdmin.username, role: newAdmin.role, created_at: newAdmin.created_at } });
+  res.json({
+    status: true,
+    account: { id: newAdmin.id, username, email: newAdmin.email, role: newAdmin.role, created_at: newAdmin.created_at },
+  });
 });
 
 router.patch('/accounts/:id/password', requireAuth, async (req, res) => {
-  const { currentPassword, newPassword } = req.body;
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
   if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Current and new password required' });
-  if (newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  if (newPassword.length < 6 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'Password must be between 6 and 200 characters' });
+  }
 
   const admins = await getAdmins();
-  const admin = admins.find(a => a.id === req.admin.id);
+  const admin = admins.find((a) => a.id === req.admin.id);
   if (!admin) return res.status(404).json({ error: 'Account not found' });
-  if (admin.password_hash !== hashPassword(currentPassword)) return res.status(401).json({ error: 'Current password is incorrect' });
+  if (!(await verifyPassword(currentPassword, admin.password_hash))) {
+    return res.status(401).json({ error: 'Current password is incorrect' });
+  }
 
-  await updateAdmin(req.admin.id, { password_hash: hashPassword(newPassword) });
+  await updateAdmin(req.admin.id, { password_hash: await hashPassword(newPassword) });
   res.json({ status: true, message: 'Password updated' });
 });
 
 router.post('/accounts/:id/reset-password', requireAuth, async (req, res) => {
   if (req.admin.role !== 'superadmin') return res.status(403).json({ error: 'Only master admin can reset passwords' });
-  const { newPassword } = req.body;
-  if (!newPassword || newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
 
-  await updateAdmin(req.params.id, { password_hash: hashPassword(newPassword) });
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (newPassword.length < 6 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'Password must be between 6 and 200 characters' });
+  }
+
+  await updateAdmin(req.params.id, { password_hash: await hashPassword(newPassword) });
   res.json({ status: true, message: 'Password reset successful' });
 });
 
@@ -227,19 +320,34 @@ router.delete('/accounts/:id', requireAuth, async (req, res) => {
 
 /* ───── Products ───── */
 
-router.get('/products', requireAuth, async (req, res) => {
+router.get('/products', requireAuth, async (_req, res) => {
   const products = await getProducts();
   res.json({ status: true, products });
 });
 
 router.post('/products', requireAuth, async (req, res) => {
-  const { id, name, price, currency, tag, stock, image, description } = req.body;
-  if (!id || !name || !price) return res.status(400).json({ error: 'id, name, price are required' });
+  const body = req.body || {};
+  const id = cleanString(body.id, 120);
+  const name = cleanString(body.name, 200);
+  if (!id || !name || !body.price) return res.status(400).json({ error: 'id, name, price are required' });
+
+  const price = Number(body.price);
+  if (!Number.isFinite(price) || price < 0) return res.status(400).json({ error: 'Invalid price' });
 
   const existing = await getProducts();
-  if (existing.find(p => p.id === id)) return res.status(400).json({ error: 'Product ID already exists' });
+  if (existing.find((p) => p.id === id)) return res.status(400).json({ error: 'Product ID already exists' });
 
-  const product = { id, name, price: Number(price), currency: currency || 'KES', tag: tag || 'New', stock: Number(stock) || 0, image: image || '', description: description || '', created_at: new Date().toISOString() };
+  const product = {
+    id,
+    name,
+    price,
+    currency: cleanString(body.currency, 10) || 'KES',
+    tag: cleanString(body.tag, 40) || 'New',
+    stock: Number.isFinite(Number(body.stock)) ? Math.max(0, Math.trunc(Number(body.stock))) : 0,
+    image: body.image || '',
+    description: cleanString(body.description, 2000),
+    created_at: new Date().toISOString(),
+  };
   await addProduct(product);
 
   res.json({ status: true, product });
@@ -248,8 +356,14 @@ router.post('/products', requireAuth, async (req, res) => {
 router.patch('/products/:id', requireAuth, async (req, res) => {
   const updates = {};
   for (const key of ['name', 'price', 'currency', 'tag', 'stock', 'image', 'description']) {
-    if (req.body[key] !== undefined) updates[key] = (key === 'price' || key === 'stock') ? Number(req.body[key]) : req.body[key];
+    if (req.body[key] !== undefined) {
+      updates[key] = (key === 'price' || key === 'stock') ? Number(req.body[key]) : req.body[key];
+    }
   }
+  if (updates.price !== undefined && (!Number.isFinite(updates.price) || updates.price < 0)) {
+    return res.status(400).json({ error: 'Invalid price' });
+  }
+  if (updates.stock !== undefined) updates.stock = Math.max(0, Math.trunc(updates.stock) || 0);
 
   const result = await updateProduct(req.params.id, updates);
   if (!result) return res.status(404).json({ error: 'Product not found' });
@@ -264,7 +378,7 @@ router.delete('/products/:id', requireAuth, async (req, res) => {
 
 /* ───── Orders ───── */
 
-router.get('/orders', requireAuth, async (req, res) => {
+router.get('/orders', requireAuth, async (_req, res) => {
   const orders = await getOrders();
   orders.sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
   res.json({ status: true, orders });
@@ -272,9 +386,9 @@ router.get('/orders', requireAuth, async (req, res) => {
 
 router.patch('/orders/:id', requireAuth, async (req, res) => {
   const updates = { updated_at: new Date().toISOString() };
-  if (req.body.status) updates.status = req.body.status;
-  if (req.body.shipping_status) updates.shipping_status = req.body.shipping_status;
-  if (req.body.notes) updates.admin_notes = req.body.notes;
+  if (req.body.status) updates.status = cleanString(req.body.status, 30);
+  if (req.body.shipping_status) updates.shipping_status = cleanString(req.body.shipping_status, 60);
+  if (req.body.notes) updates.admin_notes = cleanString(req.body.notes, 2000);
 
   const result = await updateOrder(req.params.id, updates);
   if (!result) return res.status(404).json({ error: 'Order not found' });
@@ -282,9 +396,27 @@ router.patch('/orders/:id', requireAuth, async (req, res) => {
   res.json({ status: true, order: result });
 });
 
+/* Cancel a pending order and return its reserved units to stock. */
+router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
+  const orders = await getOrders();
+  const order = orders.find((o) => o.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.status === 'paid') return res.status(400).json({ error: 'Paid orders cannot be cancelled' });
+
+  if (order.status !== 'cancelled') {
+    if (order.stock_reserved) await releaseStock(order.items || []);
+    await updateOrder(order.id, {
+      status: 'cancelled',
+      stock_reserved: false,
+      updated_at: new Date().toISOString(),
+    });
+  }
+  res.json({ status: true });
+});
+
 /* ───── Messages ───── */
 
-router.get('/messages', requireAuth, async (req, res) => {
+router.get('/messages', requireAuth, async (_req, res) => {
   const messages = await getMessages();
   res.json({ status: true, messages });
 });
@@ -294,13 +426,18 @@ router.patch('/messages/:id/read', requireAuth, async (req, res) => {
   res.json({ status: true });
 });
 
-export { sendEmail };
+export { sendEmail, requireAuth };
 
 export async function sendOrderConfirmation(order) {
+  const esc = escapeHtml;
   const items = order.items || [{ productName: order.product_name || 'Cap', price: order.amount, quantity: 1 }];
-  const itemsHtml = items.map(i =>
-    `<tr><td style="padding:6px 8px;border-bottom:1px solid #333;color:#ccc;">${i.productName || i.product_name}</td><td style="padding:6px 8px;border-bottom:1px solid #333;color:#888;text-align:center;">x${i.quantity || 1}</td><td style="padding:6px 8px;border-bottom:1px solid #333;color:#FFD700;text-align:right;">KES ${((i.price || 0) * (i.quantity || 1)).toLocaleString()}</td></tr>`
-  ).join('');
+  const itemsHtml = items.map((i) => {
+    const image = safeUrl(i.image || '');
+    const imageHtml = image
+      ? `<img src="${esc(image)}" alt="" style="width:36px;height:36px;border-radius:6px;object-fit:cover;margin-right:8px;vertical-align:middle;">`
+      : '';
+    return `<tr><td style="padding:6px 8px;border-bottom:1px solid #333;color:#ccc;">${imageHtml}${esc(i.productName || i.product_name || 'Cap')}</td><td style="padding:6px 8px;border-bottom:1px solid #333;color:#888;text-align:center;">x${esc(i.quantity || 1)}</td><td style="padding:6px 8px;border-bottom:1px solid #333;color:#FFD700;text-align:right;">KES ${Number((i.price || 0) * (i.quantity || 1) || 0).toLocaleString()}</td></tr>`;
+  }).join('');
 
   const shipping = order.shipping || {};
   const html = `
@@ -309,9 +446,9 @@ export async function sendOrderConfirmation(order) {
       <p style="color:#888;margin:0 0 24px;">Order Confirmation</p>
 
       <div style="background:#1A1A1A;border-radius:8px;padding:20px;margin-bottom:20px;">
-        <p style="color:#FFD700;font-size:1rem;margin:0 0 4px;">Order #${order.id}</p>
-        <p style="color:#555;font-size:0.8rem;margin:0;">Payment: <span style="color:${order.status === 'paid' ? '#00c853' : '#888'}">${(order.status || 'pending').toUpperCase()}</span></p>
-        <p style="color:#555;font-size:0.8rem;margin:4px 0 0;">Reference: ${order.payment_reference || '—'}</p>
+        <p style="color:#FFD700;font-size:1rem;margin:0 0 4px;">Order #${esc(order.id)}</p>
+        <p style="color:#555;font-size:0.8rem;margin:0;">Payment: <span style="color:${order.status === 'paid' ? '#00c853' : '#888'}">${esc((order.status || 'pending').toUpperCase())}</span></p>
+        <p style="color:#555;font-size:0.8rem;margin:4px 0 0;">Reference: ${esc(order.payment_reference || '—')}</p>
       </div>
 
       <h3 style="color:#F7F7F7;font-size:0.9rem;margin:0 0 12px;">Items</h3>
@@ -320,18 +457,18 @@ export async function sendOrderConfirmation(order) {
         <tbody>${itemsHtml}</tbody>
       </table>
 
-      <div style="border-top:1px solid rgba(255,215,0,0.1);margin-top:12px;padding-top:12px;text-align:right;font-size:1.1rem;font-weight:700;color:#FFD700;">Total: KES ${(order.amount || 0).toLocaleString()}</div>
+      <div style="border-top:1px solid rgba(255,215,0,0.1);margin-top:12px;padding-top:12px;text-align:right;font-size:1.1rem;font-weight:700;color:#FFD700;">Total: KES ${Number(order.amount || 0).toLocaleString()}</div>
 
       <div style="background:#1A1A1A;border-radius:8px;padding:20px;margin:20px 0;">
         <h3 style="color:#F7F7F7;font-size:0.9rem;margin:0 0 12px;">Shipping To</h3>
-        <p style="color:#ccc;margin:0;font-size:0.85rem;">${shipping.name || '—'}</p>
-        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${shipping.address || ''}${shipping.city ? ', ' + shipping.city : ''}</p>
-        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${shipping.country || ''}${shipping.postalCode ? ' · ' + shipping.postalCode : ''}</p>
-        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${shipping.email || ''} ${shipping.phone ? ' · ' + shipping.phone : ''}</p>
+        <p style="color:#ccc;margin:0;font-size:0.85rem;">${esc(shipping.name || '—')}</p>
+        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${esc(shipping.address || '')}${shipping.city ? ', ' + esc(shipping.city) : ''}</p>
+        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${esc(shipping.country || '')}${shipping.postalCode ? ' · ' + esc(shipping.postalCode) : ''}</p>
+        <p style="color:#888;margin:2px 0;font-size:0.85rem;">${esc(shipping.email || '')} ${shipping.phone ? ' · ' + esc(shipping.phone) : ''}</p>
       </div>
 
       <div style="background:rgba(255,215,0,0.05);border:1px solid rgba(255,215,0,0.1);border-radius:8px;padding:16px;margin-bottom:20px;">
-        <p style="color:#FFD700;font-size:0.85rem;font-weight:600;margin:0 0 4px;">Shipping Status: <span style="color:#888;">${order.shipping_status || 'Pending'}</span></p>
+        <p style="color:#FFD700;font-size:0.85rem;font-weight:600;margin:0 0 4px;">Shipping Status: <span style="color:#888;">${esc(order.shipping_status || 'Pending')}</span></p>
         <p style="color:#555;font-size:0.8rem;margin:0;">We'll update this as soon as your order ships. You'll receive a notification with tracking details.</p>
       </div>
 

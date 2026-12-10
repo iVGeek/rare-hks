@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import supabase from '../db/supabase.js';
+import { requireAuth } from './admin.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,7 +18,7 @@ const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits: { f
 
 const router = Router();
 
-router.post('/upload', upload.single('image'), async (req, res) => {
+router.post('/upload', requireAuth, upload.single('image'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No image file provided. Allowed: jpg, png, webp, gif, avif (max 8MB)' });
 

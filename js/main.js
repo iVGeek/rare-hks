@@ -11,13 +11,13 @@
       document.body.style.overflow = '';
     }
     if (document.readyState === 'complete') {
-      setTimeout(hidePreloader, 600);
+      setTimeout(hidePreloader, 250);
     } else {
       window.addEventListener('load', function () {
-        setTimeout(hidePreloader, 600);
+        setTimeout(hidePreloader, 250);
       });
     }
-    setTimeout(hidePreloader, 5000);
+    setTimeout(hidePreloader, 2500);
   }
 
   /* ===============================
@@ -521,6 +521,10 @@
       var cartBadgeHtml = cartQty > 0
         ? '<span class="card-cart-badge">' + cartQty + ' in cart</span>'
         : '';
+      /* numeric stock of 0 (or less) means the product cannot be ordered */
+      var soldOut = typeof p.stock === 'number' && p.stock <= 0;
+      var soldOutHtml = soldOut ? '<span class="card-sold-out">Sold Out</span>' : '';
+      var disabledAttr = soldOut ? ' disabled' : '';
       return cartBadgeHtml +
         '<img src="' + esc(p.image || '') + '" alt="' + esc(p.name) + ' crochet cap" class="work-card-img" loading="lazy">' +
         '<div class="work-card-overlay">' +
@@ -528,9 +532,10 @@
         '<h3 class="work-card-title">' + esc(p.name) + '</h3>' +
         '<p class="work-card-desc">' + esc(p.description || '') + '</p>' +
         '<p class="work-card-price">KES ' + p.price.toLocaleString() + '</p>' +
+        soldOutHtml +
         '<div class="work-card-actions">' +
-        '<button class="btn-add-cart" data-product-id="' + esc(p.id) + '" data-product-name="' + esc(p.name) + '" data-price="' + p.price + '" data-image="' + esc(p.image || '') + '">Add to Cart</button>' +
-        '<button class="btn btn-primary btn-buy" data-product-id="' + esc(p.id) + '" data-product-name="' + esc(p.name) + '" data-price="' + p.price + '">Buy Now</button>' +
+        '<button class="btn-add-cart" data-product-id="' + esc(p.id) + '" data-product-name="' + esc(p.name) + '" data-price="' + p.price + '" data-image="' + esc(p.image || '') + '"' + disabledAttr + '>Add to Cart</button>' +
+        '<button class="btn btn-primary btn-buy" data-product-id="' + esc(p.id) + '" data-product-name="' + esc(p.name) + '" data-price="' + p.price + '"' + disabledAttr + '>Buy Now</button>' +
         '</div>' +
         '</div>';
     }
@@ -610,7 +615,7 @@
     /* Add to Cart event delegation */
     document.addEventListener('click', function (e) {
       var btn = e.target.closest('.btn-add-cart');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       e.stopPropagation();
       cart.add({
         id: btn.dataset.productId,
@@ -803,6 +808,7 @@
     document.addEventListener('click', function (e) {
       var btn = e.target.closest('.btn-buy');
       if (btn) {
+        if (btn.disabled) return;
         e.stopPropagation();
         openShippingModal({
           id: btn.dataset.productId,
@@ -858,24 +864,73 @@
       }, 300);
     });
 
+    function showPaymentEmailError(msg) {
+      var field = paymentEmailInput.closest('.shipping-field');
+      if (!field) { alert(msg); return; }
+      var el = field.querySelector('.payment-email-error');
+      if (!el) {
+        el = document.createElement('p');
+        el.className = 'payment-email-error';
+        field.appendChild(el);
+      }
+      el.textContent = msg;
+    }
+
+    function clearPaymentEmailError() {
+      var field = paymentEmailInput.closest('.shipping-field');
+      var el = field && field.querySelector('.payment-email-error');
+      if (el) el.textContent = '';
+    }
+
+    /* Non-2xx responses are { error: "..." } — surface that message to the user. */
+    function readPaymentResponse(r) {
+      return r.json().catch(function () { return {}; }).then(function (body) {
+        if (!r.ok) {
+          throw new Error((body && body.error) || 'Request failed. Please try again.');
+        }
+        return body || {};
+      });
+    }
+
     paymentForm.addEventListener('submit', function (e) {
       e.preventDefault();
       if (!currentCart || currentCart.length === 0 || !currentShipping) return;
 
       var email = paymentEmailInput.value.trim();
-      if (!email) return;
+      var emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailPattern.test(email)) {
+        showPaymentEmailError('Please enter a valid email address.');
+        paymentEmailInput.focus();
+        return;
+      }
+      clearPaymentEmailError();
 
       var payBtnText = paymentSubmitBtn.querySelector('.shipping-submit-text');
       var payBtnArrow = paymentSubmitBtn.querySelector('.shipping-submit-arrow');
+      var originalBtnHtml = payBtnText ? payBtnText.innerHTML : '';
 
       paymentSubmitBtn.disabled = true;
       if (payBtnText) payBtnText.textContent = 'Processing...';
       if (payBtnArrow) payBtnArrow.style.display = 'none';
 
+      function failPayment(msg) {
+        paymentSubmitBtn.disabled = false;
+        if (payBtnText) payBtnText.innerHTML = originalBtnHtml;
+        if (payBtnArrow) payBtnArrow.style.display = 'flex';
+        /* the restored button has a fresh price span */
+        paymentSubmitPrice = document.getElementById('paymentSubmitPrice');
+        alert(msg || 'Connection error. Please try again.');
+      }
+
       var total = currentCart.reduce(function (s, i) { return s + i.price * (i.quantity || 1); }, 0);
       var firstItem = currentCart[0];
+      /* Rich display info is only for the locally stored order. */
       var itemsPayload = currentCart.map(function (i) {
         return { productId: i.id, productName: i.name, price: i.price, quantity: i.quantity || 1, image: i.image || '' };
+      });
+      /* The server works out the total from its own prices — no price/name/image here. */
+      var paymentItems = currentCart.map(function (i) {
+        return { productId: i.id, quantity: i.quantity || 1 };
       });
 
       fetch('/api/initialize-payment', {
@@ -883,44 +938,44 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: email,
-          amount: total,
           productId: firstItem.id,
           productName: firstItem.name,
-          metadata: { items: itemsPayload },
+          metadata: { items: paymentItems },
         }),
       })
-        .then(function (r) { return r.json(); })
+        .then(readPaymentResponse)
         .then(function (data) {
-          if (data.status && data.data && data.data.authorization_url) {
-            var reference = data.data.reference;
-            fetch('/api/create-order', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                shipping: currentShipping,
-                items: itemsPayload,
-                productId: firstItem.id,
-                productName: firstItem.name,
-                amount: total,
-                currency: 'KES',
-                paymentReference: reference,
-              }),
-            }).then(function () {
+          if (!data.status || !data.data || !data.data.authorization_url) {
+            failPayment('Payment could not be initiated. Please try again.');
+            return;
+          }
+          var reference = data.data.reference;
+          return fetch('/api/create-order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              shipping: currentShipping,
+              items: itemsPayload,
+              productId: firstItem.id,
+              productName: firstItem.name,
+              amount: total,
+              currency: 'KES',
+              paymentReference: reference,
+            }),
+          })
+            .then(readPaymentResponse)
+            .then(function (orderData) {
+              if (orderData && (orderData.status === false || orderData.error)) {
+                failPayment(orderData.error || 'Order could not be saved. Please try again.');
+                return;
+              }
+              /* Only clear the cart and redirect once the order has been saved. */
               cart.clear();
               window.location.href = data.data.authorization_url;
             });
-          } else {
-            alert('Payment could not be initiated. Please try again.');
-            paymentSubmitBtn.disabled = false;
-            if (payBtnText) payBtnText.textContent = 'Pay Now';
-            if (payBtnArrow) payBtnArrow.style.display = 'flex';
-          }
         })
-        .catch(function () {
-          alert('Connection error. Please try again.');
-          paymentSubmitBtn.disabled = false;
-          if (payBtnText) payBtnText.textContent = 'Pay Now';
-          if (payBtnArrow) payBtnArrow.style.display = 'flex';
+        .catch(function (err) {
+          failPayment(err && err.message ? err.message : 'Connection error. Please try again.');
         });
     });
   }());

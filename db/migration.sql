@@ -36,9 +36,13 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
   id TEXT PRIMARY KEY,
   username TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
+  email TEXT,
   role TEXT DEFAULT 'admin',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Safe to re-run on an existing database
+ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS email TEXT;
 
 -- Contact messages
 CREATE TABLE IF NOT EXISTS contact_messages (

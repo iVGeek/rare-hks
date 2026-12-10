@@ -93,6 +93,7 @@
     .badge.bundle { background: rgba(255,87,34,0.15); color: #ff5722; }
     .badge.stock-low { background: rgba(255,68,68,0.15); color: #ff4444; }
     .badge.stock-ok { background: rgba(0,200,83,0.15); color: #00c853; }
+    .badge.sold-out { background: rgba(255,68,68,0.2); color: #ff6b6b; }
     .badge.superadmin { background: rgba(255,215,0,0.2); color: #FFD700; }
     .badge.admin { background: rgba(33,150,243,0.15); color: #2196f3; }
 
@@ -176,7 +177,7 @@
   <div class="modal-box" style="max-width:400px;">
     <h2>Reset Password</h2>
     <div id="fpStep1">
-      <div class="form-group"><label>Admin Email</label><input type="email" id="fpEmail" value="ianvincent916@gmail.com" placeholder="your@email.com"></div>
+      <div class="form-group"><label>Admin Email</label><input type="email" id="fpEmail" placeholder="your@email.com" autocomplete="email"></div>
       <div class="modal-actions"><button class="save" onclick="sendResetCode()">Send Code</button><button class="cancel" onclick="closeModal('forgotPwModal')">Cancel</button></div>
     </div>
     <div id="fpStep2" style="display:none;">
@@ -334,6 +335,30 @@ var currentEditId = null;
 var currentEditProduct = null;
 var resetTargetId = null;
 var currentUser = null;
+var TOKEN_KEY = 'rarehooks_admin_token';
+
+function saveToken(token) {
+  TOKEN = token;
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch (_) {}
+}
+
+function loadSavedToken() {
+  try { return sessionStorage.getItem(TOKEN_KEY); } catch (_) { return null; }
+}
+
+function showDashboard(user) {
+  currentUser = user;
+  document.getElementById('currentUser').textContent = user.username;
+  document.getElementById('currentRole').textContent = user.role;
+  document.getElementById('loginScreen').style.display = 'none';
+  document.getElementById('dashboard').style.display = 'block';
+  loadProducts();
+  loadOrders();
+  loadAccounts();
+}
 
 function login() {
   var username = document.getElementById('loginUsername').value.trim() || null;
@@ -344,18 +369,11 @@ function login() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: username, password: password }),
   })
-    .then(function (r) { return r.json(); })
+    .then(function (r) { return r.json().catch(function () { return {}; }); })
     .then(function (d) {
       if (d.status && d.token) {
-        TOKEN = d.token;
-        currentUser = d.user;
-        document.getElementById('currentUser').textContent = d.user.username;
-        document.getElementById('currentRole').textContent = d.user.role;
-        document.getElementById('loginScreen').style.display = 'none';
-        document.getElementById('dashboard').style.display = 'block';
-        loadProducts();
-        loadOrders();
-        loadAccounts();
+        saveToken(d.token);
+        showDashboard(d.user);
       } else {
         document.getElementById('loginError').textContent = d.error || 'Invalid credentials';
         document.getElementById('loginError').style.display = 'block';
@@ -371,14 +389,32 @@ function logout() {
   fetch('/api/admin/logout', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-token': TOKEN },
-  }).then(function () {
-    TOKEN = null; currentUser = null;
+  }).finally(function () {
+    saveToken(null); currentUser = null;
     document.getElementById('loginScreen').style.display = 'flex';
     document.getElementById('dashboard').style.display = 'none';
     document.getElementById('loginPassword').value = '';
     document.getElementById('loginError').style.display = 'none';
   });
 }
+
+function restoreSession() {
+  var saved = loadSavedToken();
+  if (!saved) return;
+  TOKEN = saved;
+  fetch('/api/admin/session', { headers: { 'x-admin-token': saved } })
+    .then(function (r) { return r.json().catch(function () { return {}; }); })
+    .then(function (d) {
+      if (d.status && d.user) {
+        showDashboard(d.user);
+      } else {
+        saveToken(null);
+      }
+    })
+    .catch(function () { /* stay on login screen when server is unreachable */ });
+}
+
+restoreSession();
 
 /* ───── Forgot Password ───── */
 
@@ -457,7 +493,23 @@ function api(path, opts) {
   opts.headers['x-admin-token'] = TOKEN;
   opts.headers['Content-Type'] = 'application/json';
   if (opts.body && typeof opts.body === 'object') opts.body = JSON.stringify(opts.body);
-  return fetch('/api/admin' + path, opts).then(function (r) { return r.json(); });
+  return fetch('/api/admin' + path, opts).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (body) {
+      if (r.status === 401) {
+        saveToken(null);
+        document.getElementById('loginScreen').style.display = 'flex';
+        document.getElementById('dashboard').style.display = 'none';
+      }
+      if (!r.ok) throw new Error((body && body.error) || 'Request failed');
+      return body;
+    });
+  });
+}
+
+/* Shared notifier for rejected api() calls — keeps the UI from failing silently. */
+function showAdminError(err) {
+  var msg = (err && err.message) || (typeof err === 'string' ? err : 'Request failed');
+  alert(msg);
 }
 
 function switchTab(btn, tabId) {
@@ -483,12 +535,12 @@ function loadProducts() {
         '<td>' + esc(p.name) + '</td>' +
         '<td style="color:#FFD700;">KES ' + p.price.toLocaleString() + '</td>' +
         '<td><span class="badge ' + p.tag.toLowerCase().replace(/\s+/g, '-') + '">' + esc(p.tag) + '</span></td>' +
-        '<td><span class="badge ' + (p.stock <= 3 ? 'stock-low' : 'stock-ok') + '">' + p.stock + '</span></td>' +
+        '<td>' + (p.stock <= 0 ? '<span class="badge sold-out">Sold Out</span>' : '<span class="badge ' + (p.stock <= 3 ? 'stock-low' : 'stock-ok') + '">' + p.stock + '</span>') + '</td>' +
         '<td class="actions"><button class="edit" onclick="openEditProduct(\'' + esc(p.id) + '\')">Edit</button><button class="delete" onclick="deleteProduct(\'' + esc(p.id) + '\')">Del</button></td></tr>';
     });
     document.getElementById('productsTableBody').innerHTML = html;
     document.getElementById('productsCount').textContent = d.products.length + ' products';
-  });
+  }).catch(showAdminError);
 }
 
 function openAddProduct() {
@@ -516,7 +568,7 @@ function openEditProduct(id) {
     document.getElementById('pfPrice').value = p.price; document.getElementById('pfStock').value = p.stock;
     document.getElementById('pfTag').value = p.tag; document.getElementById('pfImage').value = p.image || '';
     document.getElementById('pfDescription').value = p.description || '';
-  });
+  }).catch(showAdminError);
   document.getElementById('productModal').classList.add('open');
   document.getElementById('productModalSave').onclick = saveProduct;
 }
@@ -542,12 +594,12 @@ function saveProduct() {
   promise.then(function (d) {
     if (d.status) { closeModal('productModal'); loadProducts(); }
     else { alert('Error: ' + (d.error || 'Failed')); }
-  });
+  }).catch(showAdminError);
 }
 
 function deleteProduct(id) {
   if (!confirm('Delete "' + id + '"?')) return;
-  api('/products/' + id, { method: 'DELETE' }).then(function (d) { if (d.status) loadProducts(); else alert(d.error || 'Failed'); });
+  api('/products/' + id, { method: 'DELETE' }).then(function (d) { if (d.status) loadProducts(); else alert(d.error || 'Failed'); }).catch(showAdminError);
 }
 
 /* ───── Image Upload ───── */
@@ -612,13 +664,15 @@ function loadOrders() {
           '<strong>Notes:</strong> ' + esc(o.shipping?.notes || '—') + '<br>' +
           '<strong>Payment Ref:</strong> ' + esc(o.payment_reference || '—') + '<br>' +
           '<strong>Ship Status:</strong> <span id="shipStatus-' + esc(o.id) + '">' + esc(o.shipping_status || 'Pending') + '</span>' +
-          ' <button onclick="updateShipStatus(\'' + esc(o.id) + '\')" style="font-size:0.7rem;padding:2px 8px;background:#333;color:#FFD700;border:none;border-radius:3px;cursor:pointer;">Update</button><br>' +
+          ' <button onclick="updateShipStatus(\'' + esc(o.id) + '\')" style="font-size:0.7rem;padding:2px 8px;background:#333;color:#FFD700;border:none;border-radius:3px;cursor:pointer;">Update</button>' +
+          (o.status === 'paid' || o.status === 'cancelled' ? '' :
+            ' <button onclick="cancelOrder(\'' + esc(o.id) + '\')" style="font-size:0.7rem;padding:2px 8px;background:#3a2020;color:#ff8a8a;border:none;border-radius:3px;cursor:pointer;">Cancel &amp; Restock</button>') + '<br>' +
           '<strong>Ordered:</strong> ' + new Date(o.created_at || o.createdAt).toLocaleString() + '</div></td></tr>';
       });
     }
     document.getElementById('ordersTableBody').innerHTML = html;
     document.getElementById('ordersCount').textContent = d.orders.length + ' orders';
-  });
+  }).catch(showAdminError);
 }
 
 function toggleOrderDetail(id) {
@@ -633,7 +687,16 @@ function updateShipStatus(id) {
   if (!confirm('Update shipping status for ' + id + ' from "' + current + '" to "' + next + '"?')) return;
   api('/orders/' + id, { method: 'PATCH', body: { status: undefined, shipping_status: next } }).then(function (d) {
     if (d.status) loadOrders(); else alert(d.error || 'Failed');
-  });
+  }).catch(showAdminError);
+}
+
+function cancelOrder(id) {
+  if (!confirm('Cancel order ' + id + ' and return its items to stock?')) return;
+  api('/orders/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }).then(function (d) {
+    if (!d.status) { alert(d.error || 'Failed to cancel order'); return; }
+    loadOrders();
+    loadProducts();
+  }).catch(showAdminError);
 }
 
 /* ───── Messages ───── */
@@ -652,7 +715,7 @@ function loadMessages() {
     });
     document.getElementById('messagesTableBody').innerHTML = html;
     document.getElementById('messagesCount').textContent = d.messages.length + ' messages';
-  });
+  }).catch(showAdminError);
 }
 
 /* ───── Accounts ───── */
@@ -673,7 +736,7 @@ function loadAccounts() {
     });
     document.getElementById('accountsTableBody').innerHTML = html;
     document.getElementById('accountsCount').textContent = d.accounts.length + ' accounts';
-  });
+  }).catch(showAdminError);
 }
 
 function openCreateAccount() {
@@ -690,7 +753,7 @@ function createAccount() {
     if (!d.status) { alert(d.error || 'Failed'); return; }
     closeModal('accountModal');
     loadAccounts();
-  });
+  }).catch(showAdminError);
 }
 
 function openResetPw(id, username) {
@@ -707,7 +770,7 @@ function resetPassword() {
     if (!d.status) { alert(d.error || 'Failed'); return; }
     closeModal('resetPwModal');
     alert('Password reset successfully');
-  });
+  }).catch(showAdminError);
 }
 
 function deleteAccount(id, username) {
@@ -715,7 +778,7 @@ function deleteAccount(id, username) {
   api('/accounts/' + id, { method: 'DELETE' }).then(function (d) {
     if (!d.status) { alert(d.error || 'Failed'); return; }
     loadAccounts();
-  });
+  }).catch(showAdminError);
 }
 
 function changePassword() {
@@ -734,7 +797,7 @@ function changePassword() {
     } else {
       alert(d.error || 'Failed to update password');
     }
-  });
+  }).catch(showAdminError);
 }
 
 /* ───── Shared ───── */
