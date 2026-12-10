@@ -10,6 +10,7 @@ import { cleanString, isValidEmail } from '../utils/validate.js';
 import { createLimiter } from '../utils/rateLimit.js';
 import { issueSession, verifySession } from '../utils/session.js';
 import { generateResetCode, isValidResetCode } from '../utils/resetCode.js';
+import { makeTrackingToken } from '../utils/track.js';
 
 const router = Router();
 
@@ -321,9 +322,14 @@ router.delete('/accounts/:id', requireAuth, async (req, res) => {
 
 /* ───── Products ───── */
 
-router.get('/products', requireAuth, async (_req, res) => {
-  const products = await getProducts();
-  res.json({ status: true, products });
+router.get('/products', requireAuth, async (req, res) => {
+  const q = cleanString(req.query.q, 120).toLowerCase();
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 200));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  let products = await getProducts();
+  if (q) products = products.filter((p) => [p.id, p.name, p.tag, p.description].some((v) => String(v || '').toLowerCase().includes(q)));
+  const total = products.length;
+  res.json({ status: true, total, products: products.slice(offset, offset + limit) });
 });
 
 router.post('/products', requireAuth, async (req, res) => {
@@ -381,13 +387,23 @@ router.delete('/products/:id', requireAuth, async (req, res) => {
 
 /* ───── Orders ───── */
 
-router.get('/orders', requireAuth, async (_req, res) => {
-  const orders = await getOrders();
+router.get('/orders', requireAuth, async (req, res) => {
+  const q = cleanString(req.query.q, 120).toLowerCase();
+  const status = cleanString(req.query.status, 30).toLowerCase();
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  let orders = await getOrders();
   orders.sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
-  res.json({ status: true, orders });
+  if (status) orders = orders.filter((o) => String(o.status || '').toLowerCase() === status);
+  if (q) orders = orders.filter((o) => [o.id, o.payment_reference, o.product_name, o.shipping?.name, o.shipping?.email, o.shipping?.phone].some((v) => String(v || '').toLowerCase().includes(q)));
+  const total = orders.length;
+  res.json({ status: true, total, orders: orders.slice(offset, offset + limit) });
 });
 
 router.patch('/orders/:id', requireAuth, async (req, res) => {
+  const existing = (await getOrders()).find((o) => o.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Order not found' });
+
   const updates = { updated_at: new Date().toISOString() };
   if (req.body.status) updates.status = cleanString(req.body.status, 30);
   if (req.body.shipping_status) updates.shipping_status = cleanString(req.body.shipping_status, 60);
@@ -395,6 +411,13 @@ router.patch('/orders/:id', requireAuth, async (req, res) => {
 
   const result = await updateOrder(req.params.id, updates);
   if (!result) return res.status(404).json({ error: 'Order not found' });
+
+  if (updates.shipping_status && updates.shipping_status !== existing.shipping_status) {
+    const token = makeTrackingToken(result.id);
+    const baseUrl = process.env.PUBLIC_BASE_URL || '';
+    const trackingUrl = token && baseUrl ? `${baseUrl.replace(/\/$/, '')}/track-order.html?token=${encodeURIComponent(token)}` : '';
+    sendShippingUpdate(result, trackingUrl).catch((err) => console.error('Shipping update email error:', err.message));
+  }
 
   res.json({ status: true, order: result });
 });
@@ -420,9 +443,15 @@ router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
 
 /* ───── Messages ───── */
 
-router.get('/messages', requireAuth, async (_req, res) => {
-  const messages = await getMessages();
-  res.json({ status: true, messages });
+router.get('/messages', requireAuth, async (req, res) => {
+  const q = cleanString(req.query.q, 120).toLowerCase();
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  let messages = await getMessages();
+  messages.sort((a, b) => new Date(b.created_at || b.createdAt || 0) - new Date(a.created_at || a.createdAt || 0));
+  if (q) messages = messages.filter((m) => [m.name, m.email, m.message].some((v) => String(v || '').toLowerCase().includes(q)));
+  const total = messages.length;
+  res.json({ status: true, total, messages: messages.slice(offset, offset + limit) });
 });
 
 router.patch('/messages/:id/read', requireAuth, async (req, res) => {
@@ -432,7 +461,7 @@ router.patch('/messages/:id/read', requireAuth, async (req, res) => {
 
 export { sendEmail, requireAuth };
 
-export async function sendOrderConfirmation(order) {
+export async function sendOrderConfirmation(order, trackingUrl) {
   const esc = escapeHtml;
   const items = order.items || [{ productName: order.product_name || 'Cap', price: order.amount, quantity: 1 }];
   const itemsHtml = items.map((i) => {
@@ -444,25 +473,24 @@ export async function sendOrderConfirmation(order) {
   }).join('');
 
   const shipping = order.shipping || {};
+  const trackBlock = trackingUrl
+    ? `<p style="margin:16px 0 0;text-align:center;"><a href="${esc(trackingUrl)}" style="display:inline-block;padding:12px 20px;background:#FFD700;color:#0A0A0A;text-decoration:none;border-radius:6px;font-weight:700;font-size:0.85rem;">Track your order</a></p>`
+    : '';
   const html = `
     <div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:32px;background:#0A0A0A;color:#F7F7F7;border-radius:12px;border:1px solid rgba(255,215,0,0.12);">
       <h1 style="color:#FFD700;font-size:1.8rem;margin:0 0 4px;font-weight:900;letter-spacing:0.02em;">RAREHOOKS</h1>
       <p style="color:#888;margin:0 0 24px;">Order Confirmation</p>
-
       <div style="background:#1A1A1A;border-radius:8px;padding:20px;margin-bottom:20px;">
         <p style="color:#FFD700;font-size:1rem;margin:0 0 4px;">Order #${esc(order.id)}</p>
         <p style="color:#555;font-size:0.8rem;margin:0;">Payment: <span style="color:${order.status === 'paid' ? '#00c853' : '#888'}">${esc((order.status || 'pending').toUpperCase())}</span></p>
         <p style="color:#555;font-size:0.8rem;margin:4px 0 0;">Reference: ${esc(order.payment_reference || '—')}</p>
       </div>
-
       <h3 style="color:#F7F7F7;font-size:0.9rem;margin:0 0 12px;">Items</h3>
       <table style="width:100%;border-collapse:collapse;">
         <thead><tr><th style="text-align:left;padding:6px 8px;color:#888;font-size:0.75rem;border-bottom:1px solid #444;">Item</th><th style="text-align:center;padding:6px 8px;color:#888;font-size:0.75rem;border-bottom:1px solid #444;">Qty</th><th style="text-align:right;padding:6px 8px;color:#888;font-size:0.75rem;border-bottom:1px solid #444;">Amount</th></tr></thead>
         <tbody>${itemsHtml}</tbody>
       </table>
-
       <div style="border-top:1px solid rgba(255,215,0,0.1);margin-top:12px;padding-top:12px;text-align:right;font-size:1.1rem;font-weight:700;color:#FFD700;">Total: KES ${Number(order.amount || 0).toLocaleString()}</div>
-
       <div style="background:#1A1A1A;border-radius:8px;padding:20px;margin:20px 0;">
         <h3 style="color:#F7F7F7;font-size:0.9rem;margin:0 0 12px;">Shipping To</h3>
         <p style="color:#ccc;margin:0;font-size:0.85rem;">${esc(shipping.name || '—')}</p>
@@ -470,16 +498,35 @@ export async function sendOrderConfirmation(order) {
         <p style="color:#888;margin:2px 0;font-size:0.85rem;">${esc(shipping.country || '')}${shipping.postalCode ? ' · ' + esc(shipping.postalCode) : ''}</p>
         <p style="color:#888;margin:2px 0;font-size:0.85rem;">${esc(shipping.email || '')} ${shipping.phone ? ' · ' + esc(shipping.phone) : ''}</p>
       </div>
-
       <div style="background:rgba(255,215,0,0.05);border:1px solid rgba(255,215,0,0.1);border-radius:8px;padding:16px;margin-bottom:20px;">
         <p style="color:#FFD700;font-size:0.85rem;font-weight:600;margin:0 0 4px;">Shipping Status: <span style="color:#888;">${esc(order.shipping_status || 'Pending')}</span></p>
-        <p style="color:#555;font-size:0.8rem;margin:0;">We'll update this as soon as your order ships. You'll receive a notification with tracking details.</p>
+        <p style="color:#555;font-size:0.8rem;margin:0;">We'll update this as soon as your order ships.</p>
+        ${trackBlock}
       </div>
-
       <p style="color:#555;font-size:0.75rem;margin:0;text-align:center;">RAREHOOKS — Nairobi to the World · <a href="mailto:rarehooks@gmail.com" style="color:#FFD700;">rarehooks@gmail.com</a></p>
     </div>`;
 
   return sendEmail(shipping.email, `RAREHOOKS — Order Confirmation #${order.id}`, html);
+}
+
+export async function sendShippingUpdate(order, trackingUrl) {
+  const esc = escapeHtml;
+  const shipping = order.shipping || {};
+  if (!shipping.email) return false;
+  const trackBlock = trackingUrl
+    ? `<p style="margin:16px 0 0;"><a href="${esc(trackingUrl)}" style="color:#FFD700;">Track your order</a></p>`
+    : '';
+  const html = `
+    <div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:32px;background:#0A0A0A;color:#F7F7F7;border-radius:12px;border:1px solid rgba(255,215,0,0.12);">
+      <h1 style="color:#FFD700;font-size:1.6rem;margin:0 0 4px;font-weight:900;">RAREHOOKS</h1>
+      <p style="color:#888;margin:0 0 20px;">Shipping update</p>
+      <div style="background:#1A1A1A;border-radius:8px;padding:20px;">
+        <p style="color:#ccc;margin:0 0 8px;">Order <strong style="color:#FFD700;">#${esc(order.id)}</strong></p>
+        <p style="color:#ccc;margin:0;">Shipping status: <strong style="color:#FFD700;">${esc(order.shipping_status || 'Pending')}</strong></p>
+        ${trackBlock}
+      </div>
+    </div>`;
+  return sendEmail(shipping.email, `RAREHOOKS — Shipping update for #${order.id}`, html);
 }
 
 export default router;

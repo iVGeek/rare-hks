@@ -168,6 +168,24 @@ export async function reserveStock(items) {
     quantity: Math.max(1, Math.min(10, Math.trunc(Number(item && item.quantity)) || 1)),
   }));
 
+  // Prefer atomic DB reservation when Supabase is configured.
+  if (shouldSync()) {
+    try {
+      const { error } = await supabase.rpc('reserve_stock', { items: normalized });
+      if (error) {
+        const msg = /out of stock|Unknown product/i.test(error.message || '') ? error.message : 'Could not reserve stock';
+        return { ok: false, error: msg };
+      }
+      for (const item of normalized) {
+        const product = store.products.find((p) => p.id === item.id);
+        if (product) product.stock = Math.max(0, (Number(product.stock) || 0) - item.quantity);
+      }
+      return { ok: true };
+    } catch (err) {
+      console.warn('reserve_stock RPC failed, falling back to in-memory:', err.message);
+    }
+  }
+
   for (const item of normalized) {
     const product = store.products.find((p) => p.id === item.id);
     if (!product) return { ok: false, error: 'Unknown product in cart' };
@@ -189,12 +207,32 @@ export async function reserveStock(items) {
 /* Used when a pending order is cancelled — puts reserved units back. */
 export async function releaseStock(items) {
   if (!Array.isArray(items)) return;
+  const normalized = items.map((item) => ({
+    id: item && (item.id || item.productId),
+    quantity: Math.max(1, Math.min(10, Math.trunc(Number(item && item.quantity)) || 1)),
+  }));
+
+  if (shouldSync()) {
+    try {
+      const { error } = await supabase.rpc('release_stock', { items: normalized });
+      if (!error) {
+        for (const item of normalized) {
+          const product = store.products.find((p) => p.id === item.id);
+          if (product) product.stock = (Number(product.stock) || 0) + item.quantity;
+        }
+        return;
+      }
+      console.warn('release_stock RPC failed, falling back to in-memory:', error.message);
+    } catch (err) {
+      console.warn('release_stock RPC failed, falling back to in-memory:', err.message);
+    }
+  }
+
   const syncs = [];
-  for (const item of items) {
-    const product = store.products.find((p) => p.id === (item && (item.id || item.productId)));
+  for (const item of normalized) {
+    const product = store.products.find((p) => p.id === item.id);
     if (!product) continue;
-    const quantity = Math.max(1, Math.min(10, Math.trunc(Number(item && item.quantity)) || 1));
-    product.stock = (Number(product.stock) || 0) + quantity;
+    product.stock = (Number(product.stock) || 0) + item.quantity;
     syncs.push(syncUpdate('products', { key: 'id', value: product.id }, { stock: product.stock }));
   }
   await Promise.all(syncs);

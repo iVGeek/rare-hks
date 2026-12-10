@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test tests"
+    "test": "node --test tests",
+    "check": "node --check server.js && node --test tests",
+    "check:env": "node --input-type=module -e \"import 'dotenv/config'; import './scripts/check-env.mjs';\""
   },
   "engines": {
     "node": ">=18"

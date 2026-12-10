@@ -45,6 +45,7 @@ Key pages: `index.html` (storefront), `admin.html` (admin panel at `/admin`), `p
 - **Reservation expiry** — abandoned pending orders automatically release their stock after 30 minutes (configurable), checked every 5 minutes.
 - **Order tracking** — confirmation returns a signed tracking link (`/track-order.html?token=...`) that shows payment/shipping status without exposing PII.
 - **CI** — GitHub Actions runs syntax checks and `npm test` on pushes/PRs.
+- **Deploy readiness** — `DEPLOY.md` + `npm run check:env` for production config checks.
 - **Admin panel** — login/logout, product CRUD, order status & shipping-status updates, contact-message inbox, admin-account management and forgot/reset-password flow.
 - **Supabase** — tables for products, orders, admins and messages; public `store-images` bucket for product photos; graceful fallback to seed products when Supabase is not configured.
 - **Email** — order confirmations, stateless password-reset codes (valid 15–30 minutes) and password-change notices; falls back to console logging when Gmail is not configured.
@@ -85,6 +86,7 @@ Set these in `.env` locally, or in your host's dashboard in production.
 | `ADMIN_EMAIL` | Recommended for password reset | Email address of the master admin. The forgot-password flow only issues a reset code when the requested address matches an admin account's email. |
 | `SESSION_SECRET` | Recommended in production | Secret used to sign admin session tokens. Falls back to `ADMIN_PASSWORD_HASH` / `ADMIN_PASSWORD` when omitted. Changing it invalidates all sessions. |
 | `ALLOWED_ORIGINS` | Optional | Comma-separated CORS origins. Same-origin requests only by default. |
+| `PUBLIC_BASE_URL` | Recommended | Public site URL used for tracking links in emails (e.g. `https://your-store.com`). |
 | `RESERVATION_MINUTES` | Optional (default `30`) | Grace period before an unpaid pending order is expired and its stock released. |
 | `SUPABASE_URL` | Recommended | Supabase project URL from **Settings → API**. Without it, the app runs on in-memory fallback data. |
 | `SUPABASE_SERVICE_KEY` | Recommended | Supabase `service_role` key for server-side reads/writes and storage uploads. Server-only — never ship it to the browser and do not use it in client code. |
@@ -120,6 +122,8 @@ Set these in `.env` locally, or in your host's dashboard in production.
 4. If either value is missing, the app still works: emails are printed to the server console (including reset codes). Nothing sensitive is sent back in an API response.
 
 ## Deployment (Render)
+
+See [`DEPLOY.md`](DEPLOY.md) for the full checklist.
 
 1. Create a **Web Service** pointing at the repository. Runtime: **Node**. Build command: `npm install`. Start command: `npm start`.
 2. Add the environment variables above in the Render dashboard (there is no `.env` file on Render). Set `PAYSTACK_SECRET_KEY` to the live key and use your HTTPS origin for the payment callback.

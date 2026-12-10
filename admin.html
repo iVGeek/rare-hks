@@ -210,6 +210,7 @@
 
     <!-- Products Tab -->
     <div class="tab-content active" id="productsTab">
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;"><input id="productSearch" placeholder="Search products..." style="flex:1;min-width:180px;padding:10px;border-radius:6px;border:1px solid #333;background:#111;color:#fff;" oninput="loadProducts()"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
         <span style="font-size:0.85rem;color:#666;" id="productsCount"></span>
         <button onclick="openAddProduct()" style="padding:8px 16px;background:#FFD700;color:#0A0A0A;border:none;border-radius:6px;font-weight:600;cursor:pointer;font-size:0.85rem;">+ Add Product</button>
@@ -226,6 +227,7 @@
 
     <!-- Orders Tab -->
     <div class="tab-content" id="ordersTab">
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;"><input id="orderSearch" placeholder="Search orders..." style="flex:1;min-width:180px;padding:10px;border-radius:6px;border:1px solid #333;background:#111;color:#fff;" oninput="loadOrders()"><select id="orderStatusFilter" style="padding:10px;border-radius:6px;border:1px solid #333;background:#111;color:#fff;" onchange="loadOrders()"><option value="">All statuses</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="expired">Expired</option><option value="cancelled">Cancelled</option></select></div>
       <div style="margin-bottom:16px;">
         <span style="font-size:0.85rem;color:#666;" id="ordersCount"></span>
       </div>
@@ -241,6 +243,7 @@
 
     <!-- Messages Tab -->
     <div class="tab-content" id="messagesTab">
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;"><input id="messageSearch" placeholder="Search messages..." style="flex:1;min-width:180px;padding:10px;border-radius:6px;border:1px solid #333;background:#111;color:#fff;" oninput="loadMessages()"></div>
       <div style="margin-bottom:16px;">
         <span style="font-size:0.85rem;color:#666;" id="messagesCount"></span>
       </div>
@@ -539,7 +542,7 @@ function loadProducts() {
         '<td class="actions"><button class="edit" onclick="openEditProduct(\'' + esc(p.id) + '\')">Edit</button><button class="delete" onclick="deleteProduct(\'' + esc(p.id) + '\')">Del</button></td></tr>';
     });
     document.getElementById('productsTableBody').innerHTML = html;
-    document.getElementById('productsCount').textContent = d.products.length + ' products';
+    document.getElementById('productsCount').textContent = (d.total || d.products.length) + ' products';
   }).catch(showAdminError);
 }
 
@@ -671,7 +674,7 @@ function loadOrders() {
       });
     }
     document.getElementById('ordersTableBody').innerHTML = html;
-    document.getElementById('ordersCount').textContent = d.orders.length + ' orders';
+    document.getElementById('ordersCount').textContent = (d.total || d.orders.length) + ' orders';
   }).catch(showAdminError);
 }
 
@@ -714,7 +717,7 @@ function loadMessages() {
         '<td><span class="badge ' + (m.read ? 'stock-ok' : 'pending') + '">' + (m.read ? 'Read' : 'New') + '</span></td></tr>';
     });
     document.getElementById('messagesTableBody').innerHTML = html;
-    document.getElementById('messagesCount').textContent = d.messages.length + ' messages';
+    document.getElementById('messagesCount').textContent = (d.total || d.messages.length) + ' messages';
   }).catch(showAdminError);
 }
 

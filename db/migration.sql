@@ -64,3 +64,31 @@ VALUES
   ('bronx', 'Bronx', 2500, 'KES', 'Ready-Made', 8, '', ''),
   ('blood-blue', 'Blood & Blue', 4500, 'KES', 'Bundle', 3, '', '')
 ON CONFLICT (id) DO NOTHING;
+
+-- Atomic stock reservation (for multi-instance deployments)
+create or replace function reserve_stock(items jsonb)
+returns void language plpgsql as 
+declare item jsonb; p record;
+begin
+  for item in select * from jsonb_array_elements(items)
+  loop
+    select id, stock, name into p from products where id = item->>'id' for update;
+    if not found then raise exception 'Unknown product in cart'; end if;
+    if coalesce(p.stock,0) < greatest(1, least(10, coalesce((item->>'quantity')::int,1))) then
+      raise exception '% is out of stock', p.name;
+    end if;
+    update products set stock = coalesce(stock,0) - greatest(1, least(10, coalesce((item->>'quantity')::int,1)))
+      where id = p.id;
+  end loop;
+end; ;
+
+create or replace function release_stock(items jsonb)
+returns void language plpgsql as 
+declare item jsonb;
+begin
+  for item in select * from jsonb_array_elements(items)
+  loop
+    update products set stock = coalesce(stock,0) + greatest(1, least(10, coalesce((item->>'quantity')::int,1)))
+      where id = item->>'id';
+  end loop;
+end; ;

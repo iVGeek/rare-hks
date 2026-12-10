@@ -55,6 +55,18 @@ app.use((req, res, next) => {
   res.set('X-Frame-Options', 'DENY');
   res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.set('Content-Security-Policy', [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "img-src 'self' https: data:",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "script-src 'self' 'unsafe-inline' https://unpkg.com",
+    "connect-src 'self' https:",
+    "form-action 'self'",
+  ].join('; '));
   next();
 });
 
@@ -268,13 +280,16 @@ async function confirmPaidOrder(reference) {
   order.status = 'paid';
   order.stock_reserved = true;
 
-  sendOrderConfirmation(order).then((sent) => {
+  const trackingToken = makeTrackingToken(order.id);
+  const baseUrl = process.env.PUBLIC_BASE_URL || '';
+  const trackingUrl = trackingToken && baseUrl ? `${baseUrl.replace(/\/$/, '')}/track-order.html?token=${encodeURIComponent(trackingToken)}` : '';
+  sendOrderConfirmation(order, trackingUrl).then((sent) => {
     console.log(`Payment confirmed for ${order.id}: email ${sent ? 'sent' : 'not sent (Gmail not configured)'}`);
   }).catch((err) => {
     console.error(`Order ${order.id}: email error:`, err.message);
   });
 
-  return { status: true, order, trackingToken: makeTrackingToken(order.id) };
+  return { status: true, order, trackingToken };
   } finally {
     confirmingReferences.delete(reference);
   }
