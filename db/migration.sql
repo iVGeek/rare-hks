@@ -92,3 +92,11 @@ begin
       where id = item->>'id';
   end loop;
 end; ;
+
+-- Shared rate limits (optional, used when SUPABASE is configured)
+create table if not exists rate_limits (
+  id bigserial primary key,
+  key text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists rate_limits_key_created_at_idx on rate_limits(key, created_at);

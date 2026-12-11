@@ -44,7 +44,7 @@ Key pages: `index.html` (storefront), `admin.html` (admin panel at `/admin`), `p
 - **Health check** — `GET /api/health` for uptime monitors.
 - **Reservation expiry** — abandoned pending orders automatically release their stock after 30 minutes (configurable), checked every 5 minutes.
 - **Order tracking** — confirmation returns a signed tracking link (`/track-order.html?token=...`) that shows payment/shipping status without exposing PII.
-- **CI** — GitHub Actions runs syntax checks and `npm test` on pushes/PRs.
+- **CI** — GitHub Actions runs syntax checks, unit tests, and an end-to-end smoke test.
 - **Deploy readiness** — `DEPLOY.md` + `npm run check:env` for production config checks.
 - **Admin panel** — login/logout, product CRUD, order status & shipping-status updates, contact-message inbox, admin-account management and forgot/reset-password flow.
 - **Supabase** — tables for products, orders, admins and messages; public `store-images` bucket for product photos; graceful fallback to seed products when Supabase is not configured.
@@ -142,7 +142,6 @@ Admin requests use the `x-admin-token` header (a `?token=` query parameter is al
 | `GET` | `/api/products` | Public | List products. Prices here are the server-side source of truth. |
 | `POST` | `/api/contact` | Public | Save a contact inquiry. |
 | `POST` | `/api/initialize-payment` | Public | Initialize a Paystack transaction; returns the authorization URL. |
-| `GET` | `/api/verify-payment/:reference` | Public | Proxy Paystack transaction verification (read-only). |
 | `POST` | `/api/create-order` | Public | Create a pending order with shipping details and items. |
 | `POST` | `/api/confirm-payment` | Public | Verify the Paystack reference, mark the order paid, email a receipt. |
 | `GET` | `/api/track-order?token=...` | Tracking token | Public order status lookup (no PII, no listing). |
@@ -197,7 +196,7 @@ curl -H "x-admin-token: <token>" https://your-host/api/admin/products
 ## Known limitations
 
 - **Single-instance deployment only.** The in-memory store in `db/store.js` is the source of truth and writes are synced to Supabase asynchronously. Running more than one server instance would give each instance a divergent copy; a restart reloads from Supabase (or seeds) and any writes not yet synced are lost.
-- **Rate-limit counters are in-memory.** Login/forgot/reset/contact throttling is per process, so limits are not shared across instances (sessions and reset codes themselves are stateless).
+- **Rate-limit counters** are in-memory by default and use the Supabase `rate_limits` table when configured (best-effort shared throttling).
 - **Late payments after expiry.** If a customer pays after the reservation window and stock was released or sold, confirmation returns a refund message instead of silently creating an unfilled paid order. Admins can also cancel pending orders with **Cancel & Restock**.
 - **Emails are best-effort and non-blocking.** Without Gmail credentials no real email is delivered; order confirmations and reset codes are only printed to the server console.
 - **Hosting free tiers may sleep.** The 10-minute `updates.txt` workflow keeps repository activity visible, but pair it with an external health check if you need the web service itself to stay warm.

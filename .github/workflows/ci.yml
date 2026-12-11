@@ -12,5 +12,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: node --check server.js
-      - run: npm test
+      - run: npm ci || npm install
+      - run: npm run check
+      - run: node scripts/smoke.mjs

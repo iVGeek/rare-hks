@@ -131,7 +131,7 @@ app.use('/api/admin', uploadRoutes);
 
 app.post('/api/contact', async (req, res) => {
   try {
-    const limit = contactLimiter(req.ip || 'unknown');
+    const limit = await contactLimiter(req.ip || 'unknown');
     if (!limit.allowed) {
       res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
       return res.status(429).json({ error: 'Too many messages — try again later' });
@@ -158,7 +158,7 @@ app.get('/api/products', async (_req, res) => {
    and stock is reserved immediately so two checkouts cannot oversell. */
 app.post('/api/create-order', async (req, res) => {
   try {
-    const limit = orderLimiter(req.ip || 'unknown');
+    const limit = await orderLimiter(req.ip || 'unknown');
     if (!limit.allowed) {
       res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
       return res.status(429).json({ error: 'Too many order requests — try again later' });
@@ -297,7 +297,7 @@ async function confirmPaidOrder(reference) {
 
 app.post('/api/confirm-payment', async (req, res) => {
   try {
-    const limit = orderLimiter(req.ip || 'unknown');
+    const limit = await orderLimiter(req.ip || 'unknown');
     if (!limit.allowed) {
       res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
       return res.status(429).json({ error: 'Too many requests — try again later' });

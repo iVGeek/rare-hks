@@ -13,7 +13,7 @@ const paymentLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 30 });
 
 router.post('/initialize-payment', async (req, res) => {
   try {
-    const limit = paymentLimiter(req.ip || 'unknown');
+    const limit = await paymentLimiter(req.ip || 'unknown');
     if (!limit.allowed) {
       res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
       return res.status(429).json({ error: 'Too many payment requests — try again later' });
@@ -68,31 +68,6 @@ router.post('/initialize-payment', async (req, res) => {
   } catch (err) {
     console.error('Paystack init error:', err.response?.data || err.message);
     res.status(500).json({ error: 'Payment initialization failed' });
-  }
-});
-
-router.get('/verify-payment/:reference', async (req, res) => {
-  try {
-    const limit = paymentLimiter(req.ip || 'unknown');
-    if (!limit.allowed) {
-      res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
-      return res.status(429).json({ error: 'Too many requests — try again later' });
-    }
-    if (!PAYSTACK_SECRET) return res.status(500).json({ error: 'Payments are not configured' });
-    const reference = req.params.reference;
-    if (!REFERENCE_RE.test(reference)) {
-      return res.status(400).json({ error: 'Invalid payment reference' });
-    }
-
-    const response = await axios.get(
-      `${BASE}/transaction/verify/${reference}`,
-      { headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` } }
-    );
-
-    res.json(response.data);
-  } catch (err) {
-    console.error('Paystack verify error:', err.response?.data || err.message);
-    res.status(500).json({ error: 'Payment verification failed' });
   }
 });
 

@@ -76,7 +76,7 @@ async function requireAuth(req, res, next) {
 
 router.post('/login', async (req, res) => {
   try {
-    const limit = loginLimiter(req.ip || 'unknown');
+    const limit = await loginLimiter(req.ip || 'unknown');
     if (!limit.allowed) {
       res.set('Retry-After', String(Math.ceil(limit.retryAfterMs / 1000)));
       return res.status(429).json({ error: 'Too many attempts — try again later' });
