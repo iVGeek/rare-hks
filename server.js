@@ -9,7 +9,7 @@ import {
 } from './db/store.js';
 import paymentRoutes from './routes/payments.js';
 import ordersRoutes from './routes/orders.js';
-import adminRoutes, { sendOrderConfirmation } from './routes/admin.js';
+import adminRoutes, { sendOrderConfirmation, sendEmail } from './routes/admin.js';
 import uploadRoutes from './routes/upload.js';
 import { resolveItems } from './utils/pricing.js';
 import { validateContact, validateShipping, cleanString } from './utils/validate.js';
@@ -28,6 +28,16 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
 const contactLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 5 });
 const orderLimiter = createLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
 const confirmingReferences = new Set();
+
+async function sendAdminAlert(subject, text) {
+  const to = process.env.ADMIN_EMAIL;
+  if (!to) { console.warn('[ALERT]', subject, text); return; }
+  try {
+    await sendEmail({ to, subject: `[RAREHOOKS] ${subject}`, html: `<pre style="font-family:monospace;white-space:pre-wrap">${String(text).replace(/[<>&]/g, (c) => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</pre>` });
+  } catch (err) {
+    console.error('[ALERT] Failed to send admin alert:', err.message);
+  }
+}
 
 app.use(cors(allowedOrigins.length
   ? {
@@ -261,7 +271,9 @@ async function confirmPaidOrder(reference) {
   if (order.status === 'expired') {
     const retry = await reserveStock(order.items || []);
     if (!retry.ok) {
-      return { status: false, error: 'Reservation expired and stock is no longer available — contact support for a refund' };
+      console.error('[ALERT] Paid-after-expiry but stock unavailable; manual refund required', { orderId: order.id, reference: order.payment_reference, email: order.shipping?.email, amount: order.amount });
+      sendAdminAlert('Manual refund required: ' + order.id, `Order ${order.id} (${order.payment_reference}) was paid after reservation expiry but stock could not be re-reserved. Amount: ${order.amount} ${order.currency || 'KES'}. Customer: ${order.shipping?.email || 'unknown'}.`).catch(() => {});
+      return { status: false, error: 'Reservation expired and stock is no longer available - contact support for a refund' };
     }
     await updateOrder(order.id, { status: 'pending', stock_reserved: true, updated_at: new Date().toISOString() });
     order.status = 'pending';

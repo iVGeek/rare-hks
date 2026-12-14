@@ -785,6 +785,7 @@
       if (paymentStepShipping) paymentStepShipping.classList.remove('active');
       shippingModal.classList.add('open');
       document.body.style.overflow = 'hidden';
+      openA11yModal(shippingModal);
       if (typeof lenis !== 'undefined') lenis.stop();
     };
 
@@ -796,6 +797,7 @@
       shippingModal.classList.remove('open');
       document.body.style.overflow = '';
       if (typeof lenis !== 'undefined') lenis.start();
+      closeA11yModal(shippingModal);
     }
 
     function openPaymentModal() {
@@ -808,14 +810,18 @@
       var formErr = paymentForm.querySelector('.payment-form-error');
       if (formErr) formErr.remove();
       shippingModal.classList.remove('open');
+      closeA11yModal(shippingModal);
       paymentModal.classList.add('open');
+      openA11yModal(paymentModal);
     }
 
     function closePaymentModal() {
       paymentModal.classList.remove('open');
+      closeA11yModal(paymentModal);
       // Return to shipping so the customer can edit details instead of getting stuck.
       if (currentShipping && currentCart && currentCart.length) {
         shippingModal.classList.add('open');
+        openA11yModal(shippingModal);
       } else {
         document.body.style.overflow = '';
         if (typeof lenis !== 'undefined') lenis.start();
@@ -1003,6 +1009,28 @@
         });
     });
   }());
+
+  /* Basic modal a11y: focus trap + aria-hidden */
+  function trapFocus(e, container) {
+    if (e.key !== 'Tab') return;
+    var focusable = container.querySelectorAll('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])');
+    focusable = Array.prototype.filter.call(focusable, function (el) { return !el.disabled && el.offsetParent !== null; });
+    if (!focusable.length) return;
+    var first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+  function openA11yModal(modal) {
+    modal.setAttribute('aria-hidden', 'false');
+    modal.addEventListener('keydown', modal._trap = function (e) { trapFocus(e, modal); });
+    var first = modal.querySelector('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])');
+    if (first) setTimeout(function () { first.focus(); }, 50);
+  }
+  function closeA11yModal(modal, returnTo) {
+    modal.setAttribute('aria-hidden', 'true');
+    if (modal._trap) { modal.removeEventListener('keydown', modal._trap); modal._trap = null; }
+    if (returnTo && returnTo.focus) returnTo.focus();
+  }
 
   /* Close modals/drawer on Escape */
   document.addEventListener('keydown', function (e) {

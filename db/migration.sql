@@ -100,3 +100,16 @@ create table if not exists rate_limits (
   created_at timestamptz not null default now()
 );
 create index if not exists rate_limits_key_created_at_idx on rate_limits(key, created_at);
+
+-- Atomic confirm: marks a pending/reserved order paid (idempotent).
+create or replace function confirm_order(p_order_id text, p_reference text)
+returns table(id text, status text) as $$
+begin
+  return query
+  update orders
+     set status = 'paid', updated_at = now()
+   where (orders.id = p_order_id or orders.payment_reference = p_reference)
+     and status in ('pending','expired')
+  returning orders.id::text, orders.status::text;
+end;
+$$ language plpgsql;
