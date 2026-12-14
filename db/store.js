@@ -287,6 +287,34 @@ export async function updateOrder(id, updates) {
   return store.orders[idx];
 }
 
+export async function confirmOrderPaid(orderId, reference) {
+  if (shouldSync()) {
+    try {
+      const { data, error } = await supabase.rpc('confirm_order', { p_order_id: orderId, p_reference: reference });
+      if (!error) {
+        const row = Array.isArray(data) ? data[0] : data;
+        if (row) {
+          const idx = store.orders.findIndex((o) => o.id === orderId || o.payment_reference === reference);
+          if (idx !== -1) { store.orders[idx].status = 'paid'; store.orders[idx].updated_at = new Date().toISOString(); }
+          return { ok: true, atomic: true, order: store.orders[idx] || null };
+        }
+        return { ok: false, reason: 'not_confirmable' };
+      }
+      console.warn('confirm_order RPC failed, falling back:', error.message);
+    } catch (err) {
+      console.warn('confirm_order RPC failed, falling back:', err.message);
+    }
+  }
+  const idx = store.orders.findIndex((o) => o.id === orderId || o.payment_reference === reference);
+  if (idx === -1) return { ok: false, reason: 'not_found' };
+  if (store.orders[idx].status === 'paid') return { ok: true, atomic: false, order: store.orders[idx] };
+  if (!['pending', 'expired'].includes(store.orders[idx].status)) return { ok: false, reason: 'not_confirmable' };
+  store.orders[idx].status = 'paid';
+  store.orders[idx].updated_at = new Date().toISOString();
+  await syncUpdate('orders', { key: 'id', value: store.orders[idx].id }, { status: 'paid', updated_at: store.orders[idx].updated_at });
+  return { ok: true, atomic: false, order: store.orders[idx] };
+}
+
 export async function addAdmin(admin) {
   store.admins.push(admin);
   await syncInsert('admin_accounts', admin);

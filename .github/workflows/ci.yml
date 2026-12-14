@@ -15,3 +15,5 @@ jobs:
       - run: npm ci || npm install
       - run: npm run check
       - run: node scripts/smoke.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

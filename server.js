@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   getProducts, getOrders, addMessage, addOrder, updateOrder, reserveStock,
-  releaseStock, expireReservations, waitForStore,
+  releaseStock, expireReservations, waitForStore, confirmOrderPaid,
 } from './db/store.js';
 import paymentRoutes from './routes/payments.js';
 import ordersRoutes from './routes/orders.js';
@@ -71,10 +71,14 @@ app.use((req, res, next) => {
     "object-src 'none'",
     "frame-ancestors 'none'",
     "img-src 'self' https: data:",
+    // Style attributes remain in markup; script elements are externalized.
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "style-src-attr 'unsafe-inline'",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "script-src 'self' 'unsafe-inline' https://unpkg.com",
+    "script-src 'self' https://unpkg.com",
+    "script-src-attr 'unsafe-inline'",
     "connect-src 'self' https:",
+    "frame-src https://checkout.paystack.com https://js.paystack.co",
     "form-action 'self'",
   ].join('; '));
   next();
@@ -288,8 +292,12 @@ async function confirmPaidOrder(reference) {
     order.stock_reserved = true;
   }
 
-  await updateOrder(order.id, { status: 'paid', updated_at: new Date().toISOString() });
+  const confirmed = await confirmOrderPaid(order.id, order.payment_reference || reference);
+  if (!confirmed.ok && confirmed.reason !== 'not_confirmable') {
+    return { status: false, error: 'Order could not be confirmed' };
+  }
   order.status = 'paid';
+  order.updated_at = new Date().toISOString();
   order.stock_reserved = true;
 
   const trackingToken = makeTrackingToken(order.id);

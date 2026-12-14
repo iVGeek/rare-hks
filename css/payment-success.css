@@ -1,0 +1,104 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: #0A0A0A;
+      color: #F7F7F7;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%; max-width: 500px;
+      background: #1A1A1A;
+      border-radius: 16px;
+      border: 1px solid rgba(255,215,0,0.1);
+      overflow: hidden;
+    }
+    .card-header {
+      padding: 40px 32px 24px;
+      text-align: center;
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+    }
+    .checkmark {
+      width: 56px; height: 56px; border-radius: 50%;
+      background: rgba(0,200,83,0.12);
+      display: flex; align-items: center; justify-content: center;
+      margin: 0 auto 16px;
+    }
+    .checkmark svg { width: 24px; height: 24px; stroke: #00c853; }
+    .checkmark.warning { background: rgba(255,152,0,0.12); }
+    .checkmark.warning svg { stroke: #ff9800; }
+    h1 {
+      font-family: 'Bebas Neue', sans-serif;
+      font-size: 2.4rem; letter-spacing: 0.04em;
+      color: #FFD700; margin-bottom: 6px;
+    }
+    h1.warning { color: #ff9800; }
+    .card-header p { color: #888; font-size: 0.85rem; line-height: 1.6; }
+    .order-number {
+      display: inline-block;
+      background: rgba(255,215,0,0.06);
+      color: #FFD700; font-size: 0.75rem;
+      padding: 4px 14px; border-radius: 20px;
+      margin-top: 8px; font-weight: 600;
+    }
+    .card-body { padding: 24px 32px; }
+    .section-title {
+      font-size: 0.75rem; color: #666; text-transform: uppercase;
+      letter-spacing: 0.1em; margin-bottom: 12px; font-weight: 600;
+    }
+    .item-row {
+      display: flex; align-items: center; gap: 12px;
+      padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
+    }
+    .item-row:last-of-type { border-bottom: none; }
+    .item-img {
+      width: 44px; height: 44px; border-radius: 8px; object-fit: cover;
+      background: #111; flex-shrink: 0;
+    }
+    .item-info { flex: 1; min-width: 0; }
+    .item-name { font-size: 0.85rem; font-weight: 600; color: #F7F7F7; }
+    .item-qty { font-size: 0.75rem; color: #666; }
+    .item-price { font-size: 0.85rem; color: #FFD700; font-weight: 600; white-space: nowrap; }
+    .total-row {
+      display: flex; justify-content: space-between;
+      padding-top: 12px; margin-top: 4px;
+      border-top: 1px solid rgba(255,215,0,0.1);
+      font-size: 1rem; font-weight: 700;
+    }
+    .total-row span:last-child { color: #FFD700; font-size: 1.1rem; }
+    .shipping-box {
+      background: rgba(255,255,255,0.02); border-radius: 8px;
+      padding: 16px; margin-top: 16px;
+    }
+    .shipping-box p { font-size: 0.82rem; color: #ccc; line-height: 1.7; }
+    .shipping-box strong { color: #888; font-weight: 500; }
+    .status-row {
+      display: flex; gap: 12px; margin-top: 20px;
+    }
+    .status-bubble {
+      flex: 1; text-align: center; padding: 10px 8px;
+      border-radius: 8px; background: rgba(255,255,255,0.03);
+    }
+    .status-bubble-label { font-size: 0.6rem; color: #666; text-transform: uppercase; letter-spacing: 0.08em; }
+    .status-bubble-value { font-size: 0.85rem; font-weight: 600; margin-top: 2px; }
+    .status-bubble-value.paid { color: #00c853; }
+    .status-bubble-value.pending { color: #888; }
+    .card-footer {
+      padding: 20px 32px 32px;
+      text-align: center;
+    }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 14px 32px; background: #FFD700; color: #0A0A0A;
+      font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em;
+      font-size: 0.85rem; border-radius: 4px; text-decoration: none;
+      transition: transform 0.3s ease;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .ref { font-size: 0.7rem; color: #444; margin-top: 16px; }
+    .loading { text-align: center; padding: 60px 20px; color: #666; }
+    .loading span { animation: pulse 1s ease infinite; }
+    @keyframes pulse { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
