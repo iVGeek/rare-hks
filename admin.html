@@ -641,7 +641,7 @@ function loadOrders() {
       d.orders.forEach(function (o) {
         var items = o.items || [];
         var itemsLabel = items.length > 0
-          ? items.map(function (i) { return esc(i.productName) + ' x' + (i.quantity || 1); }).join(', ')
+          ? items.map(function (i) { return esc(i.name || i.productName || 'Item') + ' x' + (i.quantity || 1); }).join(', ')
           : esc(o.product_name || '—');
         html += '<tr class="order-row" onclick="toggleOrderDetail(\'' + esc(o.id) + '\')">' +
           '<td style="font-family:monospace;font-size:0.75rem;color:#666;">' + esc(o.id) + '</td>' +

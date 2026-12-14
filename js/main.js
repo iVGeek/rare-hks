@@ -804,14 +804,22 @@
       paymentEmailInput.value = currentShipping?.email || '';
       if (paymentSubmitPrice) paymentSubmitPrice.textContent = total.toLocaleString();
       if (paymentStepShipping) paymentStepShipping.classList.add('active');
+      clearPaymentEmailError();
+      var formErr = paymentForm.querySelector('.payment-form-error');
+      if (formErr) formErr.remove();
       shippingModal.classList.remove('open');
       paymentModal.classList.add('open');
     }
 
     function closePaymentModal() {
       paymentModal.classList.remove('open');
-      document.body.style.overflow = '';
-      if (typeof lenis !== 'undefined') lenis.start();
+      // Return to shipping so the customer can edit details instead of getting stuck.
+      if (currentShipping && currentCart && currentCart.length) {
+        shippingModal.classList.add('open');
+      } else {
+        document.body.style.overflow = '';
+        if (typeof lenis !== 'undefined') lenis.start();
+      }
     }
 
     document.addEventListener('click', function (e) {

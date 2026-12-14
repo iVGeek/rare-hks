@@ -101,9 +101,19 @@ ul {
 .preloader-logo {
   font-family: var(--font-heading);
   font-size: clamp(2rem, 5vw, 4rem);
-  color: var(--color-accent);
+  color: var(--color-off-white);
   letter-spacing: 0.15em;
   margin-bottom: 24px;
+}
+.preloader-logo span {
+  display: inline-block;
+  color: transparent;
+  background: linear-gradient(180deg, #FFE566 0%, #FFD700 45%, #C9A800 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 0 12px rgba(255, 215, 0, 0.55));
+  transform: skewX(-6deg) scale(1.08);
+  transform-origin: 50% 80%;
 }
 
 .preloader-bar {
@@ -253,7 +263,15 @@ ul {
 }
 
 .nav-logo span {
-  color: var(--color-accent);
+  display: inline-block;
+  color: transparent;
+  background: linear-gradient(180deg, #FFE566 0%, #FFD700 45%, #C9A800 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 0 10px rgba(255, 215, 0, 0.45));
+  transform: skewX(-6deg) scale(1.08);
+  transform-origin: 50% 80%;
+  position: relative;
 }
 
 .nav-links {
@@ -431,12 +449,14 @@ ul {
   justify-content: center;
   visibility: hidden;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.3s ease, visibility 0.3s ease;
 }
 
 .payment-modal.open {
   visibility: visible;
   opacity: 1;
+  pointer-events: auto;
 }
 
 .payment-modal-backdrop {
@@ -2075,7 +2095,14 @@ select.shipping-input {
 }
 
 .footer-logo span {
-  color: var(--color-accent);
+  display: inline-block;
+  color: transparent;
+  background: linear-gradient(180deg, #FFE566 0%, #FFD700 45%, #C9A800 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 0 8px rgba(255, 215, 0, 0.35));
+  transform: skewX(-6deg) scale(1.08);
+  transform-origin: 50% 80%;
 }
 
 .footer-text {

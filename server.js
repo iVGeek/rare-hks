@@ -45,7 +45,7 @@ app.set('trust proxy', true);
 app.use((req, res, next) => {
   /* Static assets can be cached; pages and APIs must always be fresh. */
   if (/^\/(css|js|uploads)\//.test(req.path)) {
-    res.set('Cache-Control', 'public, max-age=3600');
+    res.set('Cache-Control', 'public, max-age=0, must-revalidate');
   } else {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.set('Pragma', 'no-cache');
@@ -140,7 +140,7 @@ app.post('/api/contact', async (req, res) => {
     const { valid, errors, value } = validateContact(req.body || {});
     if (!valid) return res.status(400).json({ error: errors[0] });
 
-    await addMessage({ ...value, read: false, created_at: new Date().toISOString() });
+    await addMessage({ id: Date.now(), ...value, read: false, created_at: new Date().toISOString() });
     console.log('Contact inquiry:', value.name, value.email);
     res.json({ status: true, message: 'Inquiry received' });
   } catch (err) {
