@@ -1031,7 +1031,7 @@
           btn.innerHTML = 'Message Sent!';
           btn.style.background = '#FFD700';
           setTimeout(function () {
-            btn.innerHTML = 'Send It <span class="btn-arrow">→</span>';
+            btn.innerHTML = 'Send It <span class="btn-arrow">&rarr;</span>';
             btn.style.background = '';
             btn.disabled = false;
             form.reset();
@@ -1040,7 +1040,7 @@
         .catch(function (err) {
           btn.innerHTML = (err && err.message) ? err.message : 'Error! Try Again';
           setTimeout(function () {
-            btn.innerHTML = 'Send It <span class="btn-arrow">→</span>';
+            btn.innerHTML = 'Send It <span class="btn-arrow">&rarr;</span>';
             btn.disabled = false;
           }, 2000);
         });
