@@ -245,10 +245,12 @@ export async function expireReservations(now = Date.now()) {
     // Mark first so a crash cannot double-restock on restart.
     await syncUpdate('orders', { key: 'id', value: order.id }, {
       status: 'expired',
+      shipping_status: 'Cancelled',
       stock_reserved: true,
       updated_at: new Date().toISOString(),
     });
     order.status = 'expired';
+    order.shipping_status = 'Cancelled';
     await releaseStock(order.items || []);
     await syncUpdate('orders', { key: 'id', value: order.id }, { stock_reserved: false, updated_at: new Date().toISOString() });
     order.stock_reserved = false;

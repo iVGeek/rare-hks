@@ -381,6 +381,9 @@ router.patch('/products/:id', requireAuth, async (req, res) => {
 });
 
 router.delete('/products/:id', requireAuth, async (req, res) => {
+  const orders = await getOrders();
+  const referenced = orders.some((o) => o.product_id === req.params.id || (o.items || []).some((i) => (i.id || i.productId) === req.params.id));
+  if (referenced) return res.status(409).json({ error: 'Product is referenced by orders and cannot be deleted' });
   await deleteProduct(req.params.id);
   res.json({ status: true });
 });
@@ -431,11 +434,11 @@ router.post('/orders/:id/cancel', requireAuth, async (req, res) => {
 
   if (order.status !== 'cancelled') {
     if (order.stock_reserved) {
-      await updateOrder(order.id, { status: 'cancelled', stock_reserved: true, updated_at: new Date().toISOString() });
+      await updateOrder(order.id, { status: 'cancelled', shipping_status: 'Cancelled', stock_reserved: true, updated_at: new Date().toISOString() });
       await releaseStock(order.items || []);
       await updateOrder(order.id, { stock_reserved: false, updated_at: new Date().toISOString() });
     } else {
-      await updateOrder(order.id, { status: 'cancelled', updated_at: new Date().toISOString() });
+      await updateOrder(order.id, { status: 'cancelled', shipping_status: 'Cancelled', updated_at: new Date().toISOString() });
     }
   }
   res.json({ status: true });

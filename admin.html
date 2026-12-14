@@ -655,7 +655,7 @@ function loadOrders() {
           '<strong>Items:</strong><br>';
         if (items.length > 0) {
           items.forEach(function (i) {
-            html += '&nbsp;&nbsp;' + esc(i.productName) + ' x' + (i.quantity || 1) + ' — KES ' + ((i.price || 0) * (i.quantity || 1)).toLocaleString() + '<br>';
+            html += '&nbsp;&nbsp;' + esc(i.name || i.productName || 'Item') + ' x' + (i.quantity || 1) + ' - KES ' + ((i.price || 0) * (i.quantity || 1)).toLocaleString() + '<br>';
           });
         } else {
           html += '&nbsp;&nbsp;' + esc(o.product_name || '—') + '<br>';

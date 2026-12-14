@@ -936,7 +936,14 @@
         if (payBtnArrow) payBtnArrow.style.display = 'flex';
         /* the restored button has a fresh price span */
         paymentSubmitPrice = document.getElementById('paymentSubmitPrice');
-        alert(msg || 'Connection error. Please try again.');
+        var formErr = paymentForm.querySelector('.payment-form-error');
+        if (!formErr) {
+          formErr = document.createElement('p');
+          formErr.className = 'payment-form-error';
+          formErr.style.cssText = 'color:#ff6b6b;font-size:0.85rem;margin-top:10px;';
+          paymentSubmitBtn.insertAdjacentElement('beforebegin', formErr);
+        }
+        formErr.textContent = msg || 'Connection error. Please try again.';
       }
 
       var total = currentCart.reduce(function (s, i) { return s + i.price * (i.quantity || 1); }, 0);
@@ -996,6 +1003,17 @@
         });
     });
   }());
+
+  /* Close modals/drawer on Escape */
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var payment = document.getElementById('paymentModal');
+    var shipping = document.getElementById('shippingModal');
+    var cart = document.querySelector('.cart-drawer');
+    if (payment && payment.classList.contains('open')) { document.getElementById('paymentModalClose')?.click(); return; }
+    if (shipping && shipping.classList.contains('open')) { document.getElementById('shippingModalClose')?.click(); return; }
+    if (cart && cart.classList.contains('open')) { document.getElementById('cartClose')?.click(); }
+  });
 
   /* ===============================
      Contact Form (Backend)
